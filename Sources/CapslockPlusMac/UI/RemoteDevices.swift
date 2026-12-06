@@ -281,7 +281,7 @@ final class RemoteClient {
     func fetchDevices(completion: @escaping (Result<[RemoteDevice], Error>) -> Void) {
         let peers = Self.peers
         Self.lastFailures = [:]
-        queryAll(peers, path: "/v1/devices") { results in
+        queryAll(peers, path: "/v1/devices") { (results: [String: Result<[RemoteDevice], Error>]) in
             var winners: [String: (base: String, device: RemoteDevice)] = [:]
             var failures: [String: Error] = [:]
             var anySuccess = false
@@ -331,7 +331,7 @@ final class RemoteClient {
         // 已经知道这台设备在哪个端点，就只问那一台；否则并行问所有端点。
         let candidates = Self.hostToBase[hostname].map { [$0] } ?? Self.peers
 
-        queryAll(candidates, path: path) { results in
+        queryAll(candidates, path: path) { (results: [String: Result<[RemoteProcess], Error>]) in
             var picked: (base: String, processes: [RemoteProcess])?
             var firstSuccess: (base: String, processes: [RemoteProcess])?
             var firstError: Error?
@@ -368,7 +368,7 @@ final class RemoteClient {
             return
         }
 
-        get(path, base: remembered) { result in
+        get(path, base: remembered) { (result: Result<RemoteInstanceDetail, Error>) in
             switch result {
             case .success(let detail):
                 completion(.success(detail))
@@ -449,7 +449,7 @@ final class RemoteClient {
     }
 
     /// 并行问一批端点，结果统一在主线程交回（base → Result）
-    private func queryAll<T>(_ bases: [String], path: String, timeout: TimeInterval = 3,
+    private func queryAll<T: Decodable>(_ bases: [String], path: String, timeout: TimeInterval = 3,
                              completion: @escaping ([String: Result<T, Error>]) -> Void) {
         let group = DispatchGroup()
         let lock = NSLock()
@@ -473,7 +473,7 @@ final class RemoteClient {
             completion(.failure(fallbackError ?? RemoteClientError.emptyResponse))
             return
         }
-        queryAll(bases, path: path) { results in
+        queryAll(bases, path: path) { (results: [String: Result<RemoteInstanceDetail, Error>]) in
             var firstSuccess: (base: String, detail: RemoteInstanceDetail)?
             var firstError: Error?
             for base in bases {
