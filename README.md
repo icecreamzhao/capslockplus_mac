@@ -169,6 +169,27 @@ RSS 字段是占位符、CPU 字段恒为 0。这类行会保留在表里（名�
 - 关掉菜单栏读数：`keymap.json` 顶层加 `"systemReadout": false`
 - 改刷新间隔：`"systemSampleMs": 2000`（毫秒，夹在 500–10000；越小越费电）
 
+**看别的机器（对等端点）**
+
+窗口左上角的下拉框能切到局域网里其它机器。每台跑 `capsql-agent` 的机器自己就是一个只读端点
+（默认 `0.0.0.0:8788`），Mac 同时并行问所有端点，谁通用谁——**不再依赖某一台中心服务器**。
+
+```
+GET /healthz                              这台还活着吗
+GET /v1/devices                           只报自己
+GET /v1/devices/{hostname}/processes      进程列表（limit / max_age_minutes 同 capsql-api）
+GET /v1/instances/{id}                    单条详情（含启动参数）
+```
+
+- 端点列表默认 `http://192.168.8.231:8788`、`http://192.168.8.117:8788`；
+  覆盖方式：`defaults write com.littleboy.CapslockPlusMac telemetry.peerURLs "http://a:8788,http://b:8788"`
+- 老的中心服务器（`capsql-api`）地址仍然排第一位，装了板子的话照旧能用
+- 某台不通时：设备下拉框里不会消失，而是追加一条禁用的「⚠︎ N 个端点离线」，
+  tooltip 显示「端点 3 个，可用 2 个」
+- 命令行自查（不开窗口）：
+  `CapslockPlusMac --remote-selftest` —— 逐端点打印耗时，再打印合并后的设备、前 3 条进程和详情
+- Linux 侧的 firewalld/ufw 要放行 8788（只对局域网放行即可）
+
 ## 注意事项
 
 - **Secure Input 期间所有热键失效**（密码框、`sudo` 提示、1Password 等）。这是系统行为，第三方
