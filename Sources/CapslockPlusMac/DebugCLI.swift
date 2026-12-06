@@ -35,6 +35,10 @@ enum DebugCLI {
         // 看起来"配置改了不生效"（实际是这条进程根本没加载 keymap.json）。
         Config.shared.loadOrCreate()
 
+        if CommandLine.arguments.contains("--remote-selftest") {
+            return runRemoteSelfTest()
+        }
+
         if let index = CommandLine.arguments.firstIndex(of: "--ax-selectall"),
            index + 1 < CommandLine.arguments.count {
             return runSelectAllProbe(bundleID: CommandLine.arguments[index + 1])
@@ -516,6 +520,95 @@ private func runDeviceMenuSelfTest(hostname: String) -> Int32 {
         print("FAIL \(failure)")
     }
     return 1
+}
+
+/// `--remote-selftest` 的主流程：逐端点体检 + 合并设备 + 抽一条进程详情。
+private func runRemoteSelfTest() -> Int32 {
+    let peers = RemoteClient.peers
+    var successes = 0
+
+    for peer in peers {
+        let started = Date()
+        let result = remoteProbeWait(timeout: 8) {
+            RemoteClient.shared.fetchHealth(base: peer, timeout: 3, completion: $0)
+        }
+        let elapsed = Int((Date().timeIntervalSince(started) * 1000).rounded())
+        switch result {
+        case .success(let health):
+            successes += 1
+            let host = health.hostname.isEmpty ? "-" : health.hostname
+            print("peer \(peer)   ok host=\(host) procs=\(health.processes) \(elapsed)ms")
+        case .failure(let error):
+            print("peer \(peer)   FAIL \(RemoteClient.summary(of: error))")
+        }
+    }
+
+    let devices: [RemoteDevice]
+    let devicesResult = remoteProbeWait(timeout: 10) {
+        RemoteClient.shared.fetchDevices(completion: $0)
+    }
+    switch devicesResult {
+    case .success(let list):
+        devices = list
+    case .failure(let error):
+        print("devices: FAIL \(RemoteClient.summary(of: error))")
+        devices = []
+    }
+
+    if devices.isEmpty {
+        print("devices: none")
+    } else {
+        for device in devices {
+            let age = device.lastSeen.map {
+                RemoteClient.compactAge(Date().timeIntervalSince($0)) + " ago"
+            } ?? "-"
+            print("devices: \(device.hostname) (last_seen \(age))")
+        }
+    }
+
+    if let firstDevice = devices.first {
+        let processes: [RemoteProcess]
+        let processesResult = remoteProbeWait(timeout: 10) {
+            RemoteClient.shared.fetchProcesses(hostname: firstDevice.hostname, limit: 500, completion: $0)
+        }
+        switch processesResult {
+        case .success(let list):
+            processes = list
+        case .failure(let error):
+            print("processes: FAIL \(RemoteClient.summary(of: error))")
+            processes = []
+        }
+
+        if processes.isEmpty {
+            print("processes: none")
+        } else {
+            let head = processes.prefix(3).map {
+                String(format: "%@/%d %.1f%%", $0.name as NSString, $0.pid, $0.cpu)
+            }.joined(separator: " | ")
+            print("processes: \(head)")
+
+            if let firstProcess = processes.first, firstProcess.instanceID != 0 {
+                let detailResult = remoteProbeWait(timeout: 10) {
+                    RemoteClient.shared.fetchInstance(id: firstProcess.instanceID, completion: $0)
+                }
+                switch detailResult {
+                case .success(let detail):
+                    print("detail: argv=\(detail.argv.count)")
+                case .failure(let error):
+                    print("detail: FAIL \(RemoteClient.summary(of: error))")
+                }
+            } else {
+                print("detail: argv=0 (无 instance_id)")
+            }
+        }
+    }
+
+    guard successes > 0 else {
+        print("remote-selftest FAILED (0/\(peers.count) peers)")
+        return 1
+    }
+    print("remote-selftest OK (\(successes)/\(peers.count) peers)")
+    return 0
 }
 
 /// `--remote-probe` 的主流程。成功/失败都直接 exit，避免回到 App 启动流程。

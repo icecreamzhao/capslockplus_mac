@@ -152,16 +152,68 @@ struct RemoteInstanceDetail: Decodable {
     }
 }
 
+/// `GET /healthz` 的宽松解码：不同 agent 版本字段名不完全一致。
+struct RemoteHealth: Decodable {
+    let hostname: String
+    let processes: Int
+
+    enum CodingKeys: String, CodingKey {
+        case hostname, processes, count
+        case processCount = "process_count"
+    }
+
+    init(hostname: String, processes: Int) {
+        self.hostname = hostname
+        self.processes = processes
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hostname = RemoteDecoding.string(container, .hostname) ?? ""
+        processes = RemoteDecoding.int(container, .processes)
+            ?? RemoteDecoding.int(container, .processCount)
+            ?? RemoteDecoding.int(container, .count) ?? 0
+    }
+}
+
 // MARK: - 客户端
 
 final class RemoteClient {
     static let shared = RemoteClient()
 
     static let defaultBase = "http://192.168.8.101:8787"
+    static let defaultPeers = ["http://192.168.8.231:8788", "http://192.168.8.117:8788"]
+
+    /// 成功端点上的 hostname → base，`fetchProcesses` 用它只问那一台
+    static var hostToBase: [String: String] = [:]
+    /// 失败端点：base → 中文错误摘要
+    static var lastFailures: [String: String] = [:]
+    /// 进程 instance_id → base，详情优先问记住的那一台
+    static var instanceToBase: [Int64: String] = [:]
 
     /// base URL：优先 `UserDefaults["telemetry.serverURL"]`，没有就用家里/公司都通的默认地址
     static var base: String {
         normalizedBase(UserDefaults.standard.string(forKey: "telemetry.serverURL") ?? defaultBase)
+    }
+
+    /// 板子（老的中心服务器）+ 各个对等端点；base 永远排第一。
+    /// `UserDefaults["telemetry.peerURLs"]`（逗号分隔）覆盖默认值。
+    static var peers: [String] {
+        let candidates: [String]
+        if let raw = UserDefaults.standard.string(forKey: "telemetry.peerURLs") {
+            candidates = raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        } else {
+            candidates = defaultPeers
+        }
+
+        var result: [String] = []
+        var seen = Set<String>()
+        for candidate in [base] + candidates {
+            guard let peer = normalizedPeer(candidate), !seen.contains(peer) else { continue }
+            seen.insert(peer)
+            result.append(peer)
+        }
+        return result.isEmpty ? [base] : result
     }
 
     static func normalizedBase(_ raw: String) -> String {
@@ -170,6 +222,13 @@ final class RemoteClient {
         while value.hasSuffix("/") { value.removeLast() }
         if value.isEmpty { value = defaultBase }
         return value
+    }
+
+    private static func normalizedPeer(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.hasSuffix("/") { value.removeLast() }
+        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
 
     /// 下拉框里的「上次上报距今」，例如 `8m`
@@ -215,31 +274,152 @@ final class RemoteClient {
     }
 
     func fetchDevices(completion: @escaping (Result<[RemoteDevice], Error>) -> Void) {
-        get("/v1/devices", completion: completion)
+        let peers = Self.peers
+        Self.lastFailures = [:]
+        queryAll(peers, path: "/v1/devices") { results in
+            var winners: [String: (base: String, device: RemoteDevice)] = [:]
+            var failures: [String: Error] = [:]
+            var anySuccess = false
+
+            for base in peers {
+                guard let result = results[base] else { continue }
+                switch result {
+                case .success(let devices):
+                    anySuccess = true
+                    for device in devices where !device.hostname.isEmpty {
+                        if let current = winners[device.hostname] {
+                            if Self.isNewer(device, than: current.device) {
+                                winners[device.hostname] = (base, device)
+                            }
+                        } else {
+                            winners[device.hostname] = (base, device)
+                        }
+                    }
+                case .failure(let error):
+                    failures[base] = error
+                }
+            }
+
+            var failureText: [String: String] = [:]
+            for (base, error) in failures {
+                failureText[base] = Self.summary(of: error)
+            }
+            Self.lastFailures = failureText
+            for (hostname, entry) in winners {
+                Self.hostToBase[hostname] = entry.base
+            }
+
+            if !anySuccess, let firstError = Self.firstFailure(in: peers, results: results) {
+                completion(.failure(firstError))
+                return
+            }
+            let devices = winners.values.map { $0.device }.sorted { $0.hostname < $1.hostname }
+            completion(.success(devices))
+        }
     }
 
     func fetchProcesses(hostname: String, limit: Int = 500,
                         maxAgeMinutes: Int = 40,
                         completion: @escaping (Result<[RemoteProcess], Error>) -> Void) {
         let encoded = Self.encodePathComponent(hostname)
-        get("/v1/devices/\(encoded)/processes?limit=\(limit)&max_age_minutes=\(maxAgeMinutes)",
-            completion: completion)
+        let path = "/v1/devices/\(encoded)/processes?limit=\(limit)&max_age_minutes=\(maxAgeMinutes)"
+        // 已经知道这台设备在哪个端点，就只问那一台；否则并行问所有端点。
+        let candidates = Self.hostToBase[hostname].map { [$0] } ?? Self.peers
+
+        queryAll(candidates, path: path) { results in
+            var picked: (base: String, processes: [RemoteProcess])?
+            var firstSuccess: (base: String, processes: [RemoteProcess])?
+            var firstError: Error?
+            for base in candidates {
+                guard let result = results[base] else { continue }
+                switch result {
+                case .success(let processes):
+                    if firstSuccess == nil { firstSuccess = (base, processes) }
+                    if picked == nil, !processes.isEmpty { picked = (base, processes) }
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                }
+            }
+
+            if let chosen = picked {
+                Self.hostToBase[hostname] = chosen.base
+                for process in chosen.processes where process.instanceID != 0 {
+                    Self.instanceToBase[process.instanceID] = chosen.base
+                }
+                completion(.success(chosen.processes))
+            } else if let empty = firstSuccess {
+                // 端点通了但还没有样本：不回填映射，让 max_age_minutes=0 的回退能继续问其它端点
+                completion(.success(empty.processes))
+            } else {
+                completion(.failure(firstError ?? RemoteClientError.emptyResponse))
+            }
+        }
     }
 
     func fetchInstance(id: Int64, completion: @escaping (Result<RemoteInstanceDetail, Error>) -> Void) {
-        get("/v1/instances/\(id)", completion: completion)
+        let path = "/v1/instances/\(id)"
+        guard let remembered = Self.instanceToBase[id] else {
+            fetchInstanceAcross(Self.peers, path: path, id: id, fallbackError: nil, completion: completion)
+            return
+        }
+
+        get(path, base: remembered) { result in
+            switch result {
+            case .success(let detail):
+                completion(.success(detail))
+            case .failure(let error):
+                // 记忆的端点 404 / 失联时，再并行问其它端点
+                let others = Self.peers.filter { $0 != remembered }
+                self.fetchInstanceAcross(others, path: path, id: id,
+                                         fallbackError: error, completion: completion)
+            }
+        }
+    }
+
+    func fetchHealth(base: String? = nil, timeout: TimeInterval = 3,
+                     completion: @escaping (Result<RemoteHealth, Error>) -> Void) {
+        let target = base ?? Self.base
+        guard let url = URL(string: target + "/healthz") else {
+            DispatchQueue.main.async { completion(.failure(RemoteClientError.invalidBase)) }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+
+        session.dataTask(with: request) { data, response, error in
+            let result: Result<RemoteHealth, Error>
+            if let error {
+                result = .failure(error)
+            } else if let http = response as? HTTPURLResponse,
+                      !(200..<300).contains(http.statusCode) {
+                result = .failure(RemoteClientError.http(http.statusCode))
+            } else if let data {
+                // 有的 agent 返回 JSON，有的只回纯文本 "ok"
+                if let health = try? JSONDecoder().decode(RemoteHealth.self, from: data) {
+                    result = .success(health)
+                } else {
+                    result = .success(RemoteHealth(hostname: "", processes: 0))
+                }
+            } else {
+                result = .failure(RemoteClientError.emptyResponse)
+            }
+            DispatchQueue.main.async { completion(result) }
+        }.resume()
     }
 
     // MARK: - 内部
 
     private func get<T: Decodable>(_ path: String,
+                                   base: String? = nil,
+                                   timeout: TimeInterval = 5,
                                    completion: @escaping (Result<T, Error>) -> Void) {
-        guard let url = URL(string: Self.base + path) else {
+        guard let url = URL(string: (base ?? Self.base) + path) else {
             DispatchQueue.main.async { completion(.failure(RemoteClientError.invalidBase)) }
             return
         }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 5
+        request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
 
         session.dataTask(with: request) { data, response, error in
@@ -261,6 +441,69 @@ final class RemoteClient {
             // 所有回调统一回主线程，界面代码不用再切队列
             DispatchQueue.main.async { completion(result) }
         }.resume()
+    }
+
+    /// 并行问一批端点，结果统一在主线程交回（base → Result）
+    private func queryAll<T>(_ bases: [String], path: String, timeout: TimeInterval = 3,
+                             completion: @escaping ([String: Result<T, Error>]) -> Void) {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var results: [String: Result<T, Error>] = [:]
+        for base in bases {
+            group.enter()
+            get(path, base: base, timeout: timeout) { result in
+                lock.lock()
+                results[base] = result
+                lock.unlock()
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { completion(results) }
+    }
+
+    private func fetchInstanceAcross(_ bases: [String], path: String, id: Int64,
+                                     fallbackError: Error?,
+                                     completion: @escaping (Result<RemoteInstanceDetail, Error>) -> Void) {
+        guard !bases.isEmpty else {
+            completion(.failure(fallbackError ?? RemoteClientError.emptyResponse))
+            return
+        }
+        queryAll(bases, path: path) { results in
+            var firstSuccess: (base: String, detail: RemoteInstanceDetail)?
+            var firstError: Error?
+            for base in bases {
+                guard let result = results[base] else { continue }
+                switch result {
+                case .success(let detail):
+                    if firstSuccess == nil { firstSuccess = (base, detail) }
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                }
+            }
+            if let chosen = firstSuccess {
+                Self.instanceToBase[id] = chosen.base
+                completion(.success(chosen.detail))
+            } else {
+                completion(.failure(firstError ?? fallbackError ?? RemoteClientError.emptyResponse))
+            }
+        }
+    }
+
+    private static func isNewer(_ candidate: RemoteDevice, than current: RemoteDevice) -> Bool {
+        switch (candidate.lastSeen, current.lastSeen) {
+        case let (new?, old?): return new > old
+        case (_?, nil): return true
+        default: return false
+        }
+    }
+
+    private static func firstFailure<T>(in order: [String],
+                                        results: [String: Result<T, Error>]) -> Error? {
+        for base in order {
+            guard let result = results[base] else { continue }
+            if case .failure(let error) = result { return error }
+        }
+        return nil
     }
 
     private static func encodePathComponent(_ value: String) -> String {

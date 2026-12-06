@@ -363,6 +363,42 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     // MARK: - 设备下拉框
 
+    /// 下拉框 tooltip：总端点数 / 当前可用端点数
+    private var peerToolTip: String {
+        let total = RemoteClient.peers.count
+        let offline = min(RemoteClient.lastFailures.count, total)
+        return "端点 \(total) 个，可用 \(total - offline) 个"
+    }
+
+    private static let offlineHintTag = -1001
+
+    /// 在下拉框第一项（本机）后面维护一条禁用的离线提示。
+    private func syncOfflineHint(in menu: NSMenu) {
+        let offline = RemoteClient.lastFailures.count
+        let existing = menu.items.first { $0.tag == Self.offlineHintTag }
+        guard offline > 0 else {
+            if let existing { menu.removeItem(existing) }
+            return
+        }
+
+        let item: NSMenuItem
+        if let existing {
+            item = existing
+        } else {
+            item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            item.tag = Self.offlineHintTag
+            menu.insertItem(item, at: min(1, menu.items.count))
+        }
+        let text = "⚠︎ \(offline) 个端点离线"
+        item.title = text
+        item.representedObject = nil
+        item.isEnabled = false
+        item.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.disabledControlTextColor,
+        ])
+    }
+
     /// 临时诊断（工单 06）：定位"远端模式被打回本机"。
     /// 只有 `defaults write <bundle-id> debugDeviceMenu -bool true` 时才写；
     /// 文件不存在就创建，写失败静默忽略，绝不影响界面。
@@ -472,8 +508,11 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
 
         cachedDevices = []
+        // 板子地址变了：旧的 hostname→端点映射可能指向已经不在列表里的 base
+        RemoteClient.hostToBase = [:]
+        RemoteClient.lastFailures = [:]
         rebuildDeviceMenu([])
-        devicePopUp.toolTip = "服务器 \(RemoteClient.base)"
+        devicePopUp.toolTip = peerToolTip
         loadDevices()
 
         if remoteHostname != nil {
@@ -501,7 +540,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             case .success(let devices):
                 self.debugLog("devices loaded n=\(devices.count) menuOpen=\(self.deviceMenuOpen)")
                 self.cachedDevices = devices
-                self.devicePopUp.toolTip = "服务器 \(RemoteClient.base)"
+                self.devicePopUp.toolTip = self.peerToolTip
                 if self.deviceMenuOpen {
                     // 菜单展开中不整表替换，避免把用户正在点的菜单掀掉；
                     // 只补新增项、更新已有项，关闭后再整理一遍。
@@ -512,7 +551,10 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
                 }
             case .failure(let error):
                 self.debugLog("devices failed \(RemoteClient.summary(of: error))")
-                self.devicePopUp.toolTip = "无法获取设备列表：\(RemoteClient.summary(of: error))"
+                self.devicePopUp.toolTip = "\(self.peerToolTip) · 无法获取设备列表：\(RemoteClient.summary(of: error))"
+                if let menu = self.devicePopUp.menu {
+                    self.syncOfflineHint(in: menu)
+                }
             }
         }
     }
@@ -551,6 +593,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         let settings = NSMenuItem(title: "设置服务器…", action: #selector(editServer), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
+        syncOfflineHint(in: menu)
     }
 
     private func updateDeviceMenuInPlace(_ devices: [RemoteDevice]) {
@@ -581,6 +624,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             menu.insertItem(makeDeviceItem(hostname: device.hostname, device: device), at: insertAt)
             insertAt += 1
         }
+        syncOfflineHint(in: menu)
         menu.update()   // 菜单还开着时让新条目立刻重排显示
     }
 
