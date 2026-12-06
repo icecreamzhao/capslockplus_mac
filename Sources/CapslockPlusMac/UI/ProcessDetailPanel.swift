@@ -21,6 +21,13 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
     /// （root 代理也拿不到这个数，所以不能写进 inspect）
     var extraFieldsProvider: ((pid_t) -> [ProcessDetail.Field])?
 
+    /// 本机详情补字段（启动链）。2 秒刷新会重新 inspect，这里每次都要再拼一遍，
+    /// 否则链会被刷新结果冲掉。
+    var localExtraProvider: ((pid_t) -> [ProcessDetail.Field])?
+
+    /// 面板关闭时通知外部清掉跟这次详情绑定的缓存（远端启动链）。
+    var onHide: (() -> Void)?
+
     /// 非空时用它代替 ProcessInspector 刷新（远端设备）。
     /// 不加这个 hook，远端详情的 2 秒刷新会去读本机同 pid 的进程，显示成完全不相干的程序。
     var refreshProvider: (() -> ProcessDetail?)?
@@ -128,15 +135,30 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 把网络累计收发插到「监听端口」前面（也就是「累计 CPU」后面）
+    /// 插入外部补的字段：本机启动链跟在「父进程」后面，
+    /// 网络累计收发跟在「累计 CPU」后面。
     private func augment(_ detail: ProcessDetail) -> ProcessDetail {
-        guard let provider = extraFieldsProvider else { return detail }
-        let extra = provider(detail.pid)
-        guard !extra.isEmpty else { return detail }
-        var fields = detail.fields.filter { field in !extra.contains { $0.label == field.label } }
-        // 固定跟在「累计 CPU」后面，不管这个进程有没有监听端口，顺序都一致
-        let insertAt = fields.firstIndex { $0.label == "累计 CPU" }.map { $0 + 1 } ?? fields.count
-        fields.insert(contentsOf: extra, at: insertAt)
+        var fields = detail.fields
+
+        if refreshProvider == nil, let localExtra = localExtraProvider?(detail.pid), !localExtra.isEmpty {
+            let labels = Set(localExtra.map(\.label))
+            fields.removeAll { labels.contains($0.label) }
+            let insertAt = fields.firstIndex { $0.label == "父进程" || $0.label == "父进程 PID" }
+                .map { $0 + 1 } ?? fields.count
+            fields.insert(contentsOf: localExtra, at: insertAt)
+        }
+
+        if let provider = extraFieldsProvider {
+            let extra = provider(detail.pid)
+            if !extra.isEmpty {
+                let labels = Set(extra.map(\.label))
+                fields.removeAll { labels.contains($0.label) }
+                // 固定跟在「累计 CPU」后面，不管这个进程有没有监听端口，顺序都一致
+                let insertAt = fields.firstIndex { $0.label == "累计 CPU" }.map { $0 + 1 } ?? fields.count
+                fields.insert(contentsOf: extra, at: insertAt)
+            }
+        }
+
         var result = detail
         result.fields = fields
         return result
@@ -163,7 +185,9 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
 
     /// root 数据晚到时就地更新（先显示本地权限能读的部分，不让人干等）
     func update(_ detail: ProcessDetail) {
-        apply(detail, allowRebuild: true)
+        // 本机详情和 show / 定时刷新走同一套补字段逻辑，免得 root 数据把启动链冲掉；
+        // 远端详情自带字段，refreshProvider 非空时原样交给面板。
+        apply(refreshProvider == nil ? augment(detail) : detail, allowRebuild: true)
     }
 
     private func render() {
@@ -249,6 +273,7 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
     func hide() {
         stopUpdating()
         refreshProvider = nil
+        onHide?()
         panel.orderOut(nil)
     }
 

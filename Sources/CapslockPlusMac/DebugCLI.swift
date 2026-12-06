@@ -212,6 +212,14 @@ enum DebugCLI {
             print("after grow=\(controller.debugFrame)")
             controller.debugResize(to: NSSize(width: 420, height: 360))
             print("after shrink=\(controller.debugFrame)")
+
+            let selfPID = getpid()
+            let selfChain = ProcessChain.ancestors(of: selfPID)
+            let chainOK = !selfChain.isEmpty
+                && selfChain.last?.pid == selfPID
+                && selfChain.first?.pid == 1
+            print("local chain: \(ProcessChain.summary(of: selfPID) ?? "-") " + (chainOK ? "✓" : "✗"))
+
             ProcessDetailPanel.shared.show(ProcessInspector.inspect(pid: getpid()))
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             print("net line: \(controller.debugNetworkLine)")
@@ -221,13 +229,14 @@ enum DebugCLI {
             let after = ProcessDetailPanel.shared.valueFor("启动时间")
             print("auto refresh: 启动时间 \"\(before)\" -> \"\(after)\"" + (before == after ? "  ✗ 没刷新" : "  ✓ 已刷新"))
             print("fields: \(ProcessDetailPanel.shared.debugLabels)")
+            print("启动链: \(ProcessDetailPanel.shared.valueFor("启动链"))")
             ProcessDetailPanel.shared.hide()
 
             let bench = controller.debugScrollBench()
             print(String(format: "scroll bench: %.2f ms/frame, reload=%.2f ms", bench.frameMs, bench.reloadMs))
             controller.hide()
             print("after hide=\(controller.debugFrame)")
-            return 0
+            return chainOK ? 0 : 1
         }
 
         if let index = CommandLine.arguments.firstIndex(of: "--device-menu-selftest") {
@@ -596,6 +605,18 @@ private func runRemoteSelfTest() -> Int32 {
                     print("detail: argv=\(detail.argv.count)")
                 case .failure(let error):
                     print("detail: FAIL \(RemoteClient.summary(of: error))")
+                }
+
+                let chainResult = remoteProbeWait(timeout: 10) {
+                    RemoteClient.fetchChain(instanceID: firstProcess.instanceID, completion: $0)
+                }
+                switch chainResult {
+                case .success(let chain):
+                    let elapsed = chain.elapsedMS.map { " \($0)ms" } ?? ""
+                    print("chain: \(chain.pathText)   engine=\(chain.engine)\(elapsed)")
+                    print("source: \(chain.sourceText ?? "-")")
+                case .failure(let error):
+                    print("chain: FAIL \(RemoteClient.summary(of: error))")
                 }
             } else {
                 print("detail: argv=0 (无 instance_id)")

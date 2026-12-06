@@ -83,6 +83,9 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private var remoteDetailLastFetch = Date.distantPast
     private var remoteDetailLoading = false
     private var remoteDetailSerial = 0
+    /// 启动链是静态的：每个 instance 只请求一次，2 秒刷新直接复用
+    private var remoteChainCache: [Int64: RemoteChain] = [:]
+    private var remoteChainRequested: Set<Int64> = []
 
     override init() {
         panel = SystemPanel(contentRect: NSRect(x: 0, y: 0, width: 690, height: 560),
@@ -109,6 +112,16 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             guard let totals = SystemMonitor.shared.processNetworkTotals(for: pid) else { return [] }
             return [.init(label: "累计下载", value: SystemFormat.bytes(totals.down)),
                     .init(label: "累计上传", value: SystemFormat.bytes(totals.up))]
+        }
+        // 本机详情的启动链只在本地进程表里找，没有 unit 信息。
+        // 放在面板的 provider 里，2 秒刷新重新 inspect 时也会补上。
+        ProcessDetailPanel.shared.localExtraProvider = { pid in
+            guard let chain = ProcessChain.summary(of: pid) else { return [] }
+            return [.init(label: "启动链", value: chain)]
+        }
+        ProcessDetailPanel.shared.onHide = { [weak self] in
+            self?.remoteChainCache.removeAll()
+            self?.remoteChainRequested.removeAll()
         }
     }
 
@@ -1100,6 +1113,10 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     private func showRemoteDetail(instanceID: Int64, pid: pid_t) {
         guard remoteHostname != nil else { return }
+        if remoteDetailInstanceID != instanceID {
+            remoteChainCache.removeAll()
+            remoteChainRequested.removeAll()
+        }
         let name = remoteRows.first(where: { $0.pid == pid })?.name ?? "pid \(pid)"
         let placeholder = ProcessDetail(pid: pid, fields: [
             .init(label: "名称", value: name),
@@ -1121,6 +1138,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
         ProcessDetailPanel.shared.show(placeholder)
         loadRemoteDetail(instanceID: instanceID, pid: pid, force: true)
+        loadRemoteChain(instanceID: instanceID)
     }
 
     private func showRemoteDetailMissing(pid: pid_t) {
@@ -1134,6 +1152,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         remoteDetailPid = pid
         remoteDetailCache = nil
         remoteDetailFallback = detail
+        remoteChainCache.removeAll()
+        remoteChainRequested.removeAll()
         // 常驻 provider：即使没有 instance_id，也不能让面板回落去读本机 pid
         ProcessDetailPanel.shared.refreshProvider = { detail }
         ProcessDetailPanel.shared.show(detail)
@@ -1144,7 +1164,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private func remoteDetailProvider(instanceID: Int64) -> ProcessDetail? {
         guard remoteDetailInstanceID == instanceID, remoteHostname != nil else { return nil }
         loadRemoteDetail(instanceID: instanceID, pid: remoteDetailPid, force: false)
-        return remoteDetailCache?.makeProcessDetail() ?? remoteDetailFallback
+        guard let detail = remoteDetailCache else { return remoteDetailFallback }
+        return Self.makeRemoteDetail(detail, chain: remoteChainCache[instanceID])
     }
 
     private func loadRemoteDetail(instanceID: Int64, pid: pid_t, force: Bool) {
@@ -1165,7 +1186,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             switch result {
             case .success(let detail):
                 self.remoteDetailCache = detail
-                ProcessDetailPanel.shared.update(detail.makeProcessDetail())
+                ProcessDetailPanel.shared.update(
+                    Self.makeRemoteDetail(detail, chain: self.remoteChainCache[instanceID]))
             case .failure(let error):
                 let name = self.remoteRows.first(where: { $0.pid == pid })?.name ?? "pid \(pid)"
                 let fallback = ProcessDetail(pid: pid, fields: [
@@ -1179,6 +1201,36 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
     }
 
+    /// 启动链失败就静默跳过，不影响详情本身。
+    private func loadRemoteChain(instanceID: Int64) {
+        guard remoteChainCache[instanceID] == nil,
+              !remoteChainRequested.contains(instanceID) else { return }
+        remoteChainRequested.insert(instanceID)
+
+        RemoteClient.fetchChain(instanceID: instanceID) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let chain) = result else { return }
+            guard self.remoteDetailInstanceID == instanceID, self.remoteHostname != nil,
+                  ProcessDetailPanel.shared.refreshProvider != nil else { return }
+            self.remoteChainCache[instanceID] = chain
+            guard let detail = self.remoteDetailCache else { return }
+            ProcessDetailPanel.shared.update(Self.makeRemoteDetail(detail, chain: chain))
+        }
+    }
+
+    /// 把启动链字段插到「父进程 PID」之后；source 为空时一条都不加。
+    private static func makeRemoteDetail(_ detail: RemoteInstanceDetail,
+                                         chain: RemoteChain?) -> ProcessDetail {
+        var result = detail.makeProcessDetail()
+        guard let chain else { return result }
+        let fields = chain.detailFields
+        guard !fields.isEmpty else { return result }
+        let insertAt = result.fields.firstIndex { $0.label == "父进程 PID" }
+            .map { $0 + 1 } ?? result.fields.count
+        result.fields.insert(contentsOf: fields, at: insertAt)
+        return result
+    }
+
     private func resetRemoteDetail(hidePanel: Bool) {
         if hidePanel { ProcessDetailPanel.shared.hide() }
         ProcessDetailPanel.shared.refreshProvider = nil
@@ -1189,6 +1241,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         remoteDetailLastFetch = .distantPast
         remoteDetailLoading = false
         remoteDetailSerial &+= 1
+        remoteChainCache.removeAll()
+        remoteChainRequested.removeAll()
     }
 
     // MARK: - root 采样按钮

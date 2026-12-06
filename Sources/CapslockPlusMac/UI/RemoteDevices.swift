@@ -152,6 +152,88 @@ struct RemoteInstanceDetail: Decodable {
     }
 }
 
+/// `GET /v1/instances/{id}/chain?depth=8` 的启动链条目
+struct RemoteChainEntry: Decodable {
+    let pid: Int
+    let name: String
+    let user: String?
+}
+
+/// 启动来源：systemd unit / launchd 等
+struct RemoteChainSource: Decodable {
+    let type: String?
+    let name: String?
+    let unitFile: String?
+    let logs: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, name, logs
+        case unitFile = "unit_file"
+    }
+}
+
+/// `GET /v1/instances/{id}/chain`：进程启动链 + 启动来源
+struct RemoteChain: Decodable {
+    let pid: Int
+    let name: String
+    let engine: String
+    let elapsedMS: Int?
+    let source: RemoteChainSource?
+    let chain: [RemoteChainEntry]
+    let warnings: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case pid, name, engine, source, chain, warnings
+        case elapsedMS = "elapsed_ms"
+    }
+
+    /// `systemd(1) → tmux: server(1048) → hermes(1156)`。
+    /// 超过 8 项时保留开头两项 + 省略号 + 最后两项。
+    var pathText: String {
+        let items = chain.map { "\($0.name)(\($0.pid))" }
+        let visible: [String]
+        if items.count > 8 {
+            visible = Array(items.prefix(2)) + ["…"] + Array(items.suffix(2))
+        } else {
+            visible = items
+        }
+        var text = visible.joined(separator: " → ")
+        if engine != "witr" {
+            text += "（\(engine) 回落）"
+        }
+        return text
+    }
+
+    /// `systemd · hermes-gateway.service`
+    var sourceText: String? {
+        guard let source else { return nil }
+        let parts = [source.type, source.name].compactMap { value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 插进详情面板的字段；source 为空时整块跳过。
+    var detailFields: [ProcessDetail.Field] {
+        guard let source else { return [] }
+        var fields: [ProcessDetail.Field] = []
+        if let sourceText {
+            fields.append(.init(label: "来源", value: sourceText))
+        }
+        if !chain.isEmpty {
+            fields.append(.init(label: "启动链", value: pathText))
+        }
+        if let unitFile = source.unitFile, !unitFile.isEmpty {
+            fields.append(.init(label: "单元文件", value: unitFile))
+        }
+        if let logs = source.logs, !logs.isEmpty {
+            fields.append(.init(label: "日志", value: logs))
+        }
+        return fields
+    }
+}
+
 /// `GET /healthz` 的宽松解码：不同 agent 版本字段名不完全一致。
 struct RemoteHealth: Decodable {
     let hostname: String
@@ -381,6 +463,28 @@ final class RemoteClient {
         }
     }
 
+    /// 启动链查询：服务端可能要 exec 一次 witr，超时给 5 秒。
+    /// 路由和详情一致：优先问记住的端点，失败再并行问其它端点。
+    static func fetchChain(instanceID: Int64,
+                           completion: @escaping (Result<RemoteChain, Error>) -> Void) {
+        let path = "/v1/instances/\(instanceID)/chain?depth=8"
+        guard let remembered = instanceToBase[instanceID] else {
+            fetchChainAcross(peers, path: path, id: instanceID, fallbackError: nil, completion: completion)
+            return
+        }
+
+        shared.get(path, base: remembered, timeout: 5) { (result: Result<RemoteChain, Error>) in
+            switch result {
+            case .success(let chain):
+                completion(.success(chain))
+            case .failure(let error):
+                let others = peers.filter { $0 != remembered }
+                fetchChainAcross(others, path: path, id: instanceID,
+                                 fallbackError: error, completion: completion)
+            }
+        }
+    }
+
     func fetchHealth(base: String? = nil, timeout: TimeInterval = 3,
                      completion: @escaping (Result<RemoteHealth, Error>) -> Void) {
         let target = base ?? Self.base
@@ -488,6 +592,34 @@ final class RemoteClient {
             if let chosen = firstSuccess {
                 Self.instanceToBase[id] = chosen.base
                 completion(.success(chosen.detail))
+            } else {
+                completion(.failure(firstError ?? fallbackError ?? RemoteClientError.emptyResponse))
+            }
+        }
+    }
+
+    private static func fetchChainAcross(_ bases: [String], path: String, id: Int64,
+                                         fallbackError: Error?,
+                                         completion: @escaping (Result<RemoteChain, Error>) -> Void) {
+        guard !bases.isEmpty else {
+            completion(.failure(fallbackError ?? RemoteClientError.emptyResponse))
+            return
+        }
+        shared.queryAll(bases, path: path, timeout: 5) { (results: [String: Result<RemoteChain, Error>]) in
+            var firstSuccess: (base: String, chain: RemoteChain)?
+            var firstError: Error?
+            for base in bases {
+                guard let result = results[base] else { continue }
+                switch result {
+                case .success(let chain):
+                    if firstSuccess == nil { firstSuccess = (base, chain) }
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                }
+            }
+            if let chosen = firstSuccess {
+                instanceToBase[id] = chosen.base
+                completion(.success(chosen.chain))
             } else {
                 completion(.failure(firstError ?? fallbackError ?? RemoteClientError.emptyResponse))
             }
