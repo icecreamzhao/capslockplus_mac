@@ -196,24 +196,29 @@ final class RemoteClient {
         normalizedBase(UserDefaults.standard.string(forKey: "telemetry.serverURL") ?? defaultBase)
     }
 
-    /// 板子（老的中心服务器）+ 各个对等端点；base 永远排第一。
-    /// `UserDefaults["telemetry.peerURLs"]`（逗号分隔）覆盖默认值。
+    /// 各个对等端点。只有用户显式配置过 `UserDefaults["telemetry.serverURL"]` 时，
+    /// 才把该地址（base）排在最前面；默认板子地址不再自动参与。
+    /// `UserDefaults["telemetry.peerURLs"]`（逗号分隔）覆盖默认对等端点。
     static var peers: [String] {
-        let candidates: [String]
+        var candidates: [String] = []
+        if let raw = UserDefaults.standard.string(forKey: "telemetry.serverURL"),
+           let server = normalizedPeer(raw) {
+            candidates.append(server)
+        }
         if let raw = UserDefaults.standard.string(forKey: "telemetry.peerURLs") {
-            candidates = raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            candidates.append(contentsOf: raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init))
         } else {
-            candidates = defaultPeers
+            candidates.append(contentsOf: defaultPeers)
         }
 
         var result: [String] = []
         var seen = Set<String>()
-        for candidate in [base] + candidates {
+        for candidate in candidates {
             guard let peer = normalizedPeer(candidate), !seen.contains(peer) else { continue }
             seen.insert(peer)
             result.append(peer)
         }
-        return result.isEmpty ? [base] : result
+        return result.isEmpty ? defaultPeers : result
     }
 
     static func normalizedBase(_ raw: String) -> String {

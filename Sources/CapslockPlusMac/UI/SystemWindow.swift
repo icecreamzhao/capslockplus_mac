@@ -488,8 +488,9 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         alert.alertStyle = .informational
 
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        field.stringValue = RemoteClient.base
-        field.placeholderString = RemoteClient.defaultBase
+        field.stringValue = (UserDefaults.standard.string(forKey: "telemetry.serverURL") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        field.placeholderString = "可选：中心服务器地址"
         alert.accessoryView = field
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
@@ -499,10 +500,16 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         defer { selectCurrentInDeviceMenu() }
         guard response == .alertFirstButtonReturn else { return }
 
-        let value = RemoteClient.normalizedBase(field.stringValue)
+        let rawValue = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = rawValue.isEmpty ? "" : RemoteClient.normalizedBase(rawValue)
         let previous = RemoteClient.base
-        UserDefaults.standard.set(value, forKey: "telemetry.serverURL")
-        guard RemoteClient.base != previous else {
+        let previousPeers = RemoteClient.peers
+        if value.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "telemetry.serverURL")
+        } else {
+            UserDefaults.standard.set(value, forKey: "telemetry.serverURL")
+        }
+        guard RemoteClient.base != previous || RemoteClient.peers != previousPeers else {
             loadDevices()
             return
         }
