@@ -86,6 +86,10 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     /// 启动链是静态的：每个 instance 只请求一次，2 秒刷新直接复用
     private var remoteChainCache: [Int64: RemoteChain] = [:]
     private var remoteChainRequested: Set<Int64> = []
+    /// 本机详情的静态补充字段（启动链 / launchd 来源）。
+    /// 只在打开详情时算一次，2 秒刷新只查这个字典，不再跑 sysctl / launchctl。
+    private var localExtras: [pid_t: [ProcessDetail.Field]] = [:]
+    private var localSourceRequested: Set<pid_t> = []
 
     override init() {
         panel = SystemPanel(contentRect: NSRect(x: 0, y: 0, width: 690, height: 560),
@@ -113,15 +117,15 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             return [.init(label: "累计下载", value: SystemFormat.bytes(totals.down)),
                     .init(label: "累计上传", value: SystemFormat.bytes(totals.up))]
         }
-        // 本机详情的启动链只在本地进程表里找，没有 unit 信息。
-        // 放在面板的 provider 里，2 秒刷新重新 inspect 时也会补上。
-        ProcessDetailPanel.shared.localExtraProvider = { pid in
-            guard let chain = ProcessChain.summary(of: pid) else { return [] }
-            return [.init(label: "启动链", value: chain)]
+        // 本机详情的补字段由 openLocalDetail 一次算好；这里只查表。
+        // 2 秒刷新重新 inspect 时直接复用，不会重新查进程表 / launchd。
+        ProcessDetailPanel.shared.localExtraProvider = { [weak self] pid in
+            self?.localExtras[pid] ?? []
         }
         ProcessDetailPanel.shared.onHide = { [weak self] in
             self?.remoteChainCache.removeAll()
             self?.remoteChainRequested.removeAll()
+            self?.clearLocalDetailCache()
         }
     }
 
@@ -1097,7 +1101,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
         guard pid > 0 else { return }
         resetRemoteDetail(hidePanel: false)
-        ProcessDetailPanel.shared.show(ProcessInspector.inspect(pid: pid))
+        openLocalDetail(pid: pid)
         guard SystemMonitor.shared.rootActive else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             guard let detail = RootProbe.detailFromAgent(pid: pid) else { return }
@@ -1107,6 +1111,54 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
                 ProcessDetailPanel.shared.update(detail)
             }
         }
+    }
+
+    /// 打开本机详情：启动链只算一次放进 localExtras，launchd 来源异步补。
+    /// 后续面板的 2 秒刷新只读 localExtras，不会重复查 sysctl / launchctl。
+    func openLocalDetail(pid: pid_t) {
+        guard pid > 0 else { return }
+        ProcessDetailPanel.shared.refreshProvider = nil
+        localExtras.removeAll()
+        localSourceRequested.removeAll()
+
+        var extras: [ProcessDetail.Field] = []
+        if let chain = ProcessChain.summary(of: pid) {
+            extras.append(.init(label: "启动链", value: chain))
+        }
+        localExtras[pid] = extras
+
+        ProcessDetailPanel.shared.show(ProcessInspector.inspect(pid: pid))
+        loadLocalLaunchdSource(pid: pid)
+    }
+
+    /// 后台查一次 launchd 来源；回来后把「来源 / plist / 日志」插进已显示的详情。
+    private func loadLocalLaunchdSource(pid: pid_t) {
+        guard !localSourceRequested.contains(pid) else { return }
+        localSourceRequested.insert(pid)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let source = LaunchdSourceLookup.source(of: pid)
+            DispatchQueue.main.async {
+                guard let self, let source,
+                      self.remoteHostname == nil,
+                      self.localExtras[pid] != nil,
+                      ProcessDetailPanel.shared.refreshProvider == nil else { return }
+
+                let current = self.localExtras[pid] ?? []
+                let chain = current.first { $0.label == "启动链" }
+                var extras = [source.sourceField]
+                if let chain { extras.append(chain) }
+                extras.append(contentsOf: source.trailingFields)
+                self.localExtras[pid] = extras
+                ProcessDetailPanel.shared.update(ProcessInspector.inspect(pid: pid))
+            }
+        }
+    }
+
+    private func clearLocalDetailCache() {
+        localExtras.removeAll()
+        localSourceRequested.removeAll()
+        LaunchdSourceLookup.clearCache()
     }
 
     // MARK: - 远端详情

@@ -21,8 +21,8 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
     /// （root 代理也拿不到这个数，所以不能写进 inspect）
     var extraFieldsProvider: ((pid_t) -> [ProcessDetail.Field])?
 
-    /// 本机详情补字段（启动链）。2 秒刷新会重新 inspect，这里每次都要再拼一遍，
-    /// 否则链会被刷新结果冲掉。
+    /// 本机详情补字段（启动链 / launchd 来源）。由 SystemWindow 在打开详情时算好，
+    /// 这里只查表；2 秒刷新只重新拼字段，不会触发新的查询。
     var localExtraProvider: ((pid_t) -> [ProcessDetail.Field])?
 
     /// 面板关闭时通知外部清掉跟这次详情绑定的缓存（远端启动链）。
@@ -268,6 +268,11 @@ final class ProcessDetailPanel: NSObject, NSWindowDelegate {
     /// 自检用：读某个字段当前显示的文本
     func valueFor(_ label: String) -> String {
         valueFields[label]?.stringValue ?? "-"
+    }
+
+    /// 自检用：手动跑一次 2 秒刷新，验证静态字段不会重新查询。
+    func debugRefreshTick() {
+        refreshTick()
     }
 
     func hide() {

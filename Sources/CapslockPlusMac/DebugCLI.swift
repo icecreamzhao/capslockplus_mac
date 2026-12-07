@@ -220,8 +220,40 @@ enum DebugCLI {
                 && selfChain.first?.pid == 1
             print("local chain: \(ProcessChain.summary(of: selfPID) ?? "-") " + (chainOK ? "✓" : "✗"))
 
-            ProcessDetailPanel.shared.show(ProcessInspector.inspect(pid: getpid()))
+            controller.openLocalDetail(pid: selfPID)
+            // launchd 查询在后台跑；等它落进面板（最多两次 2 秒超时）
+            let lookupDeadline = Date().addingTimeInterval(6.0)
+            while LaunchdSourceLookup.debugLookupCount == 0, Date() < lookupDeadline {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+            let localChain = ProcessDetailPanel.shared.valueFor("启动链")
+            let localSource = ProcessDetailPanel.shared.valueFor("来源")
+            let localChainOK = localChain.contains("(\(selfPID))")
+            let lookedUpOnce = LaunchdSourceLookup.debugLookupCount == 1
+            print("local chain: \(localChain) " + (localChainOK ? "✓" : "✗"))
+            print("local source: \(localSource)")
+            print("launchd lookups: \(LaunchdSourceLookup.debugLookupCount)（打开一次详情只查一次）")
+
+            let lookupsBefore = LaunchdSourceLookup.debugLookupCount
+            ProcessDetailPanel.shared.debugRefreshTick()
+            ProcessDetailPanel.shared.debugRefreshTick()
+            let lookupsAfter = LaunchdSourceLookup.debugLookupCount
+            let lookupsStable = lookupsAfter == lookupsBefore
+            print("refresh lookups: \(lookupsBefore) -> \(lookupsAfter) " + (lookupsStable ? "✓" : "✗"))
+
+            LaunchdSourceLookup.clearCache()
+            let cleared = LaunchdSourceLookup.debugLookupCount == 0
+            print("clear cache: lookups=\(LaunchdSourceLookup.debugLookupCount) " + (cleared ? "✓" : "✗"))
+
+            let directSource = DispatchQueue.global(qos: .userInitiated).sync {
+                LaunchdSourceLookup.source(of: selfPID)
+            }
+            let directOK = directSource == nil || !(directSource?.label.isEmpty ?? true)
+            let directText = directSource.map { "\($0.label) [\($0.domain)]" } ?? "-"
+            print("self source: \(directText) " + (directOK ? "✓" : "✗"))
+
             print("net line: \(controller.debugNetworkLine)")
             print("detail panel: \(ProcessDetailPanel.shared.debugInfo)")
             let before = ProcessDetailPanel.shared.valueFor("启动时间")
@@ -236,7 +268,7 @@ enum DebugCLI {
             print(String(format: "scroll bench: %.2f ms/frame, reload=%.2f ms", bench.frameMs, bench.reloadMs))
             controller.hide()
             print("after hide=\(controller.debugFrame)")
-            return chainOK ? 0 : 1
+            return chainOK && localChainOK && lookedUpOnce && lookupsStable && cleared && directOK ? 0 : 1
         }
 
         if let index = CommandLine.arguments.firstIndex(of: "--device-menu-selftest") {
