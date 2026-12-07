@@ -48,7 +48,8 @@ enum LaunchdSourceLookup {
 
     private static let lock = NSLock()
     private static var cache: [pid_t: CacheEntry] = [:]
-    private static var lookupCount = 0
+    private static var queryCount = 0
+    private static var launchctlCallCount = 0
     /// 清缓存时递增；在途查询回来时如果 epoch 变了就不再写回缓存。
     private static var epoch: UInt64 = 0
 
@@ -70,7 +71,7 @@ enum LaunchdSourceLookup {
         lock.lock()
         if epoch == startEpoch {
             cache[pid] = CacheEntry(source: result, at: Date())
-            lookupCount += 1
+            queryCount += 1
         }
         lock.unlock()
         return result
@@ -80,7 +81,8 @@ enum LaunchdSourceLookup {
     static func clearCache() {
         lock.lock()
         cache.removeAll()
-        lookupCount = 0
+        queryCount = 0
+        launchctlCallCount = 0
         epoch &+= 1
         lock.unlock()
     }
@@ -89,7 +91,14 @@ enum LaunchdSourceLookup {
     static var debugLookupCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return lookupCount
+        return queryCount
+    }
+
+    /// 探针用：本次清缓存后真正跑过多少次 launchctl（blame / list 各算一次，缓存命中不计）。
+    static var lookupCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return launchctlCallCount
     }
 
     // MARK: - 查询
@@ -175,6 +184,12 @@ enum LaunchdSourceLookup {
 
     // MARK: - 子进程
 
+    private static func noteLaunchctlCall() {
+        lock.lock()
+        launchctlCallCount += 1
+        lock.unlock()
+    }
+
     /// 用绝对路径执行 /bin/launchctl，2 秒超时；任何失败都返回 nil。
     private static func runLaunchctl(_ arguments: [String]) -> String? {
         let process = Process()
@@ -185,6 +200,7 @@ enum LaunchdSourceLookup {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
 
+        noteLaunchctlCall()
         do {
             try process.run()
         } catch {

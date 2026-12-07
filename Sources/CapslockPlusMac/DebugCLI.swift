@@ -22,6 +22,16 @@ enum DebugCLI {
             runRemoteProbe(hostname: CommandLine.arguments[index + 1])
         }
 
+        // launchd 来源探针：命令行看某个 PID 的 job label / plist / 日志，SSH 里也能验正例。
+        if let index = CommandLine.arguments.firstIndex(of: "--launchd-probe") {
+            guard index + 1 < CommandLine.arguments.count,
+                  let pid = pid_t(CommandLine.arguments[index + 1]) else {
+                print("usage: CapslockPlusMac --launchd-probe <pid>")
+                return 2
+            }
+            return runLaunchdProbe(pid: pid)
+        }
+
         // 工单 06 诊断：复现前清空设备菜单日志，复现后直接看新增内容。
         // 需要配合 `defaults write <bundle-id> debugDeviceMenu -bool true` 才能写日志。
         if CommandLine.arguments.contains("--device-menu-log-reset") {
@@ -727,6 +737,33 @@ private func remoteProbeWait<T>(timeout: TimeInterval = 8,
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     }
     return result ?? .failure(URLError(.timedOut))
+}
+
+/// `--launchd-probe <pid>`：复用 LaunchdSourceLookup，打印 launchd 来源的 7 个字段。
+/// 不是 launchd 作业时字段全是 "-"，仍按正常结果退出 0。
+private func runLaunchdProbe(pid: pid_t) -> Int32 {
+    LaunchdSourceLookup.clearCache()
+    let source = LaunchdSourceLookup.source(of: pid)
+
+    // blame 给出的是 gui/501/com.foo 这类带域的 label；对外显示只留 job 名。
+    let labelParts = source?.label.split(separator: "/") ?? []
+    let label = labelParts.last.map(String.init) ?? source?.label
+    let domain = labelParts.count >= 2 ? source?.domain : nil
+
+    func value(_ text: String?) -> String {
+        guard let text, !text.isEmpty else { return "-" }
+        return text
+    }
+
+    print("pid: \(pid)")
+    print("label: \(value(label))")
+    print("domain: \(value(domain))")
+    print("plist: \(value(source?.plistPath))")
+    print("stdout: \(value(source?.stdoutPath))")
+    print("stderr: \(value(source?.stderrPath))")
+    print("program: \(value(source?.program))")
+    print("launchctl-calls: \(LaunchdSourceLookup.lookupCount)")
+    return 0
 }
 
 final class PanelSelfTestDelegate: NSObject, NSApplicationDelegate {
