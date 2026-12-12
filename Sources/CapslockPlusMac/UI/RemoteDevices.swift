@@ -31,6 +31,32 @@ struct RemoteDevice: Decodable {
     }
 }
 
+/// `GET /v1/host`：设备级 CPU / 内存快照。
+/// `cpu_percent` / `mem_percent` 是 0–100 的百分数；任何字段都可能是 null，
+/// 缺失就保持 nil，绝不合成 0。
+struct RemoteHost: Decodable {
+    var cpuPercent: Double?
+    var memPercent: Double?
+    var cores: Int?
+    var load1: Double?
+    var uptime: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case cores, load1, uptime
+        case cpuPercent = "cpu_percent"
+        case memPercent = "mem_percent"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cpuPercent = RemoteDecoding.double(container, .cpuPercent)
+        memPercent = RemoteDecoding.double(container, .memPercent)
+        cores = RemoteDecoding.int(container, .cores)
+        load1 = RemoteDecoding.double(container, .load1)
+        uptime = RemoteDecoding.int(container, .uptime)
+    }
+}
+
 /// `GET /v1/devices/{hostname}/processes` 的一行
 struct RemoteProcess: Decodable {
     let deviceID: String
@@ -437,6 +463,37 @@ final class RemoteClient {
             } else if let empty = firstSuccess {
                 // 端点通了但还没有样本：不回填映射，让 max_age_minutes=0 的回退能继续问其它端点
                 completion(.success(empty.processes))
+            } else {
+                completion(.failure(firstError ?? RemoteClientError.emptyResponse))
+            }
+        }
+    }
+
+    /// `/v1/host` 是 agent 自身的主机快照；和 `fetchProcesses` 一样，
+    /// 已知 hostname 对应哪个端点就只问那一台，否则并行问所有端点。
+    /// `base` 仅供探针直接指定端点，正常界面调用传 nil。
+    func fetchHost(hostname: String, base: String? = nil,
+                   completion: @escaping (Result<RemoteHost, Error>) -> Void) {
+        let path = "/v1/host"
+        let candidates = base.map { [$0] } ?? Self.hostToBase[hostname].map { [$0] } ?? Self.peers
+
+        queryAll(candidates, path: path) { (results: [String: Result<RemoteHost, Error>]) in
+            var picked: RemoteHost?
+            var firstError: Error?
+            for peer in candidates {
+                guard let result = results[peer] else { continue }
+                switch result {
+                case .success(let host):
+                    if picked == nil { picked = host }
+                case .failure(let error):
+                    if firstError == nil { firstError = error }
+                }
+            }
+
+            if let host = picked {
+                // hostname→端点的映射由进程列表建立，这里只读不写，避免把
+                // “先回答的端点”误当成这台设备所在的端点。
+                completion(.success(host))
             } else {
                 completion(.failure(firstError ?? RemoteClientError.emptyResponse))
             }

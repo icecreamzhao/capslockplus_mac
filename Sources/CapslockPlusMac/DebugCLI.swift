@@ -823,6 +823,7 @@ private func runDeviceMenuSelfTest(hostname: String) -> Int32 {
 private func runRemoteSelfTest() -> Int32 {
     let peers = RemoteClient.peers
     var successes = 0
+    var hostFailures = 0
 
     for peer in peers {
         let started = Date()
@@ -837,6 +838,31 @@ private func runRemoteSelfTest() -> Int32 {
             print("peer \(peer)   ok host=\(host) procs=\(health.processes) \(elapsed)ms")
         case .failure(let error):
             print("peer \(peer)   FAIL \(RemoteClient.summary(of: error))")
+        }
+
+        let parsed = URL(string: peer)
+        let peerDisplay = parsed.flatMap { url -> String? in
+            guard let host = url.host else { return nil }
+            return url.port.map { "\(host):\($0)" } ?? host
+        } ?? peer
+        let hostname = parsed?.host ?? peer
+        let hostResult = remoteProbeWait(timeout: 8) {
+            RemoteClient.shared.fetchHost(hostname: hostname, base: peer, completion: $0)
+        }
+        switch hostResult {
+        case .success(let host):
+            func number(_ value: Double?, _ format: String) -> String {
+                value.map { String(format: format, $0) } ?? "-"
+            }
+            print("peer \(peerDisplay)  host"
+                  + " cpu=\(number(host.cpuPercent, "%.1f%%"))"
+                  + " mem=\(number(host.memPercent, "%.1f%%"))"
+                  + " cores=\(host.cores.map { String($0) } ?? "-")"
+                  + " load1=\(number(host.load1, "%.2f"))"
+                  + " uptime=\(host.uptime.map { String($0) } ?? "-")")
+        case .failure(let error):
+            hostFailures += 1
+            print("peer \(peerDisplay)  host FAIL \(RemoteClient.summary(of: error))")
         }
     }
 
@@ -913,7 +939,11 @@ private func runRemoteSelfTest() -> Int32 {
     }
 
     guard successes > 0 else {
-        print("remote-selftest FAILED (0/\(peers.count) peers)")
+        print("remote-selftest FAILED (0/\(peers.count) peers, host failures \(hostFailures))")
+        return 1
+    }
+    guard hostFailures == 0 else {
+        print("remote-selftest FAILED (\(successes)/\(peers.count) peers, host failures \(hostFailures))")
         return 1
     }
     print("remote-selftest OK (\(successes)/\(peers.count) peers)")

@@ -73,6 +73,9 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private var remoteTimer: Timer?
     private var remoteGeneration = 0
     private var remoteRequestInFlight = false
+    /// 设备下发的整机快照；字段可能缺失，缺失时界面显示 —
+    private var remoteHost: RemoteHost?
+    private var hostRequestInFlight = false
     private var deviceRequestInFlight = false
     private var deviceMenuOpen = false
     private var deviceMenuNeedsRebuild = false
@@ -341,6 +344,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
 
         panel.makeKeyAndOrderFront(nil)
         layoutNameColumn()
+        updatePowerVisibility()
 
         // 窗口一出现就拉一次设备列表：否则下拉框里只有"记住的那台 · 连接中"这个占位项，
         // 要等到用户展开菜单才会变成真实的 last_seen。deviceRequestInFlight 已防重复。
@@ -359,6 +363,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         remoteTimer = nil
         remoteGeneration &+= 1
         remoteRequestInFlight = false
+        hostRequestInFlight = false
+        remoteHost = nil
         RootProbe.setViewing(false)
         UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: "systemWindow.origin")
         panel.orderOut(nil)
@@ -556,6 +562,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         if remoteHostname != nil {
             remoteGeneration &+= 1
             remoteRequestInFlight = false
+            hostRequestInFlight = false
+            remoteHost = nil
             remoteErrorText = nil
             remoteLastUpdate = nil
             remoteDataThrough = nil
@@ -726,6 +734,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         remoteTimer?.invalidate()
         remoteTimer = nil
         remoteRequestInFlight = false
+        hostRequestInFlight = false
+        remoteHost = nil
         remoteRows = []
         instanceByPid = [:]
         remoteLastUpdate = nil
@@ -751,6 +761,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         } else if wasRemote {
             RootProbe.setViewing(false)
         }
+        updatePowerVisibility()
         selectCurrentInDeviceMenu()
     }
 
@@ -761,6 +772,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             resetRemoteDetail(hidePanel: true)
             remoteGeneration &+= 1
             remoteRequestInFlight = false
+            hostRequestInFlight = false
+            remoteHost = nil
             remoteRows = []
             instanceByPid = [:]
             remoteLastUpdate = nil
@@ -777,6 +790,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         RootProbe.setViewing(false)
         rootButton.title = "显示系统进程…"
         rootButton.isEnabled = false
+        updatePowerVisibility()
         updateRemoteChrome()
 
         if panel.isVisible {
@@ -799,9 +813,15 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     }
 
     private func fetchRemote() {
-        guard let host = remoteHostname, !remoteRequestInFlight else { return }
-        remoteRequestInFlight = true
+        guard let host = remoteHostname else { return }
         let generation = remoteGeneration
+
+        // 主机快照和进程列表互不阻塞：一个失败或还在路上，另一个照常刷新，
+        // 各自在回调里校验 generation，切设备后旧结果直接丢弃。
+        fetchRemoteHost(hostname: host, generation: generation)
+
+        guard !remoteRequestInFlight else { return }
+        remoteRequestInFlight = true
         let base = RemoteClient.base
         RemoteClient.shared.fetchProcesses(hostname: host, limit: 500) { [weak self] result in
             guard let self else { return }
@@ -835,6 +855,26 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
                 self.debugLog("fetchRemote failed \(RemoteClient.summary(of: error))")
                 self.remoteErrorText = "无法连接 \(base)（\(RemoteClient.summary(of: error))）"
                 self.updateRemoteChrome()
+            }
+        }
+    }
+
+    private func fetchRemoteHost(hostname: String, generation: Int) {
+        guard !hostRequestInFlight else { return }
+        hostRequestInFlight = true
+        RemoteClient.shared.fetchHost(hostname: hostname) { [weak self] result in
+            guard let self else { return }
+            // 先复位在途标记，再判 generation，避免切设备后标志卡死
+            self.hostRequestInFlight = false
+            guard generation == self.remoteGeneration, self.remoteHostname == hostname else { return }
+
+            switch result {
+            case .success(let host):
+                self.remoteHost = host
+                self.updateRemoteChrome()
+            case .failure(let error):
+                // 主机快照失败不影响进程列表；保留上一份快照，界面不至于闪回 "—"
+                self.debugLog("fetchRemote host failed \(RemoteClient.summary(of: error))")
             }
         }
     }
@@ -890,24 +930,53 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         memLabel.stringValue = "内存 —"
         cpuLabel.toolTip = nil
         memLabel.toolTip = nil
+        if let host = remoteHost {
+            if let cpu = host.cpuPercent {
+                cpuLabel.stringValue = "CPU \(SystemFormat.percent(cpu / 100))"
+                cpuBar.doubleValue = min(max(cpu / 100, 0), 1)
+                cpuLabel.toolTip = tooltip(cores: host.cores, load: host.load1, uptime: host.uptime)
+            }
+            if let mem = host.memPercent {
+                memLabel.stringValue = "内存 \(SystemFormat.percent(mem / 100))"
+                memBar.doubleValue = min(max(mem / 100, 0), 1)
+            }
+        }
 
         let down = remoteRows.reduce(0.0) { $0 + $1.down }
         let up = remoteRows.reduce(0.0) { $0 + $1.up }
         networkLabel.stringValue = "网络  Σ ↓\(SystemFormat.compactRate(down)) ↑\(SystemFormat.compactRate(up))"
         networkLabel.toolTip = "\(host) 上全部进程的实时收发合计（远端设备暂不采集网卡明细）"
 
-        powerLabel.stringValue = "功耗  —"
-        powerChart.values = []
+        // 功耗来自 macOS IOReport，远端没有等价接口：整行隐藏，frame 保持不动。
+        powerLabel.isHidden = true
+        powerChart.isHidden = true
 
         rootButton.title = "显示系统进程…"
         rootButton.isEnabled = false
         footerLabel.stringValue = "共 \(remoteRows.count) 个进程 · 远端每 2 秒刷新"
     }
 
+    /// "8 核 · 负载 0.42 · 已运行 10 天 6 小时"，缺哪项就跳过哪项。
+    private func tooltip(cores: Int?, load: Double?, uptime: Int?) -> String? {
+        var parts: [String] = []
+        if let cores { parts.append("\(cores) 核") }
+        if let load { parts.append(String(format: "负载 %.2f", load)) }
+        if let uptime { parts.append("已运行 \(SystemFormat.duration(TimeInterval(uptime)))") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func updatePowerVisibility() {
+        let remote = remoteHostname != nil
+        powerLabel.isHidden = remote
+        powerChart.isHidden = remote
+    }
+
     // MARK: - 刷新
 
     private func refresh() {
         guard remoteHostname == nil else { return }
+        powerLabel.isHidden = false
+        powerChart.isHidden = false
         summaryLabel.textColor = .secondaryLabelColor
         let snapshot = SystemMonitor.shared.snapshot
         cpuBar.doubleValue = snapshot.cpu
