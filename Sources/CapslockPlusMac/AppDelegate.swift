@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             mem: readout?.mem ?? "",
                             down: readout?.down ?? "",
                             up: readout?.up ?? "",
+                            power: readout?.power ?? "",
                             hotspot: readout?.hotspot ?? false)
         // 自绘视图的画布宽度要自己告诉状态栏
         if let view = readoutView {

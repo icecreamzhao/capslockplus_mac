@@ -28,6 +28,7 @@ final class StatusReadoutView: NSView {
     private var memText = ""
     private var downText = ""
     private var upText = ""
+    private var powerText = ""
     private var hotspot = false
 
     override var isFlipped: Bool { true }
@@ -36,14 +37,16 @@ final class StatusReadoutView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func update(caps: Bool, cpu: String, mem: String, down: String = "", up: String = "",
-                hotspot: Bool = false) {
+                power: String = "", hotspot: Bool = false) {
         guard caps != capsOn || cpu != cpuText || mem != memText
-                || down != downText || up != upText || hotspot != self.hotspot else { return }
+                || down != downText || up != upText || power != powerText
+                || hotspot != self.hotspot else { return }
         capsOn = caps
         cpuText = cpu
         memText = mem
         downText = down
         upText = up
+        powerText = power
         self.hotspot = hotspot
         needsDisplay = true
     }
@@ -76,6 +79,10 @@ final class StatusReadoutView: NSView {
         if !upText.isEmpty {
             result.append(Column(label: "上传", value: upText, labelFont: Metrics.labelFont,
                                  width: columnWidth(label: "上传", reserves: Self.rateReserve)))
+        }
+        if !powerText.isEmpty {
+            result.append(Column(label: "功耗", value: powerText, labelFont: Metrics.labelFont,
+                                 width: columnWidth(label: "功耗", reserves: Self.powerReserve)))
         }
         return result
     }
@@ -138,6 +145,7 @@ final class StatusReadoutView: NSView {
 
     private static let percentReserve = ["100%"]
     private static let rateReserve = ["999M", "1.0G", "9.9K"]
+    private static let powerReserve = ["999W"]
 
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)

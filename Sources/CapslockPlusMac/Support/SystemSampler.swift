@@ -58,6 +58,11 @@ struct SystemSnapshot {
     var batteryCharging = false
     var batteryHealth: Int?             // %
     var batteryCycles: Int?
+    var powerChip: Double?
+    var powerCPU: Double = 0
+    var powerGPU: Double = 0
+    var powerANE: Double = 0
+    var powerRAM: Double = 0
     var cpuTemp: Double?
     var fanRPM: Int?
     var fanCount = 0
@@ -76,6 +81,8 @@ final class SystemSampler {
     private var previousCPU: (user: UInt32, system: UInt32, nice: UInt32, idle: UInt32)?
     private var previousInterfaces: [String: (rx: UInt64, tx: UInt64)] = [:]
     private var previousInterfacesAt: Date?
+    /// 订阅要常驻：只初始化一次，之后每次 sample 只取一帧差值。
+    private let power = PowerSampler()
 
     func sample() -> SystemSnapshot {
         var snapshot = SystemSnapshot()
@@ -100,6 +107,12 @@ final class SystemSampler {
         snapshot.batteryCharging = battery.charging
         snapshot.batteryHealth = battery.health
         snapshot.batteryCycles = battery.cycles
+        let powerReading = power.read()      // 第一次没有上一帧，返回 nil 是正常的
+        snapshot.powerChip = powerReading?.chip
+        snapshot.powerCPU = powerReading?.cpu ?? 0
+        snapshot.powerGPU = powerReading?.gpu ?? 0
+        snapshot.powerANE = powerReading?.ane ?? 0
+        snapshot.powerRAM = powerReading?.ram ?? 0
         snapshot.cpuTemp = SMC.cpuTemperature()
         snapshot.fanCount = SMC.fanCount()
         snapshot.fanRPM = SMC.fanRPM()
@@ -374,5 +387,11 @@ enum SystemFormat {
         if days > 0 { return "\(days) 天 \(hours) 小时" }
         if hours > 0 { return "\(hours) 小时 \(minutes) 分钟" }
         return "\(minutes) 分钟"
+    }
+
+    /// 菜单栏功耗：没有数据时用破折号占位，绝不当成 0W。
+    static func power(_ value: Double?) -> String {
+        guard let value, value.isFinite, value > 0 else { return "—" }
+        return String(format: "%.1fW", value)
     }
 }

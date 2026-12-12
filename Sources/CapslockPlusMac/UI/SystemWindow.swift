@@ -36,6 +36,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private var memLabel = NSTextField(labelWithString: "内存")
     private var summaryLabel = NSTextField(labelWithString: "")
     private var networkLabel = NSTextField(labelWithString: "")
+    private var powerLabel = NSTextField(labelWithString: "")
+    private var powerChart = PowerChartView(frame: .zero)
     private var footerLabel = NSTextField(labelWithString: "")
     private var devicePopUp = NSPopUpButton()
     private var table = NSTableView()
@@ -92,7 +94,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private var localSourceRequested: Set<pid_t> = []
 
     override init() {
-        panel = SystemPanel(contentRect: NSRect(x: 0, y: 0, width: 690, height: 560),
+        panel = SystemPanel(contentRect: NSRect(x: 0, y: 0, width: 690, height: 594),
                             styleMask: [.titled, .closable, .resizable, .utilityWindow],
                             backing: .buffered, defer: false)
         super.init()
@@ -101,7 +103,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         panel.level = .floating
         panel.hidesOnDeactivate = false
         // 8 列定宽列最小加起来就 458pt，窗口再窄会出现横向溢出
-        panel.minSize = NSSize(width: 620, height: 340)
+        panel.minSize = NSSize(width: 620, height: 374)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.delegate = self
@@ -169,9 +171,21 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         networkLabel.autoresizingMask = [.width, .minYMargin]
         content.addSubview(networkLabel)
 
+        // 功耗行：上面一行数值，下面一条最近 60 个样本的折线。
+        powerLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        powerLabel.textColor = .secondaryLabelColor
+        powerLabel.lineBreakMode = .byTruncatingTail
+        powerLabel.frame = NSRect(x: padding, y: height - 119, width: width, height: 13)
+        powerLabel.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(powerLabel)
+
+        powerChart.frame = NSRect(x: padding, y: height - 136, width: width, height: 15)
+        powerChart.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(powerChart)
+
         // 设备下拉框单独占一行，放在网络行下方、分隔线上方，
         // 不压 CPU/内存 条，也不压网络行。
-        devicePopUp = NSPopUpButton(frame: NSRect(x: padding, y: height - 142, width: 150, height: 22),
+        devicePopUp = NSPopUpButton(frame: NSRect(x: padding, y: height - 176, width: 150, height: 22),
                                     pullsDown: false)
         devicePopUp.controlSize = .small
         devicePopUp.font = .systemFont(ofSize: 11)
@@ -182,7 +196,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         devicePopUp.menu?.autoenablesItems = false
         content.addSubview(devicePopUp)
 
-        let separator = NSBox(frame: NSRect(x: padding, y: height - 152, width: width, height: 1))
+        let separator = NSBox(frame: NSRect(x: padding, y: height - 186, width: width, height: 1))
         separator.boxType = .separator
         separator.autoresizingMask = [.width, .minYMargin]
         content.addSubview(separator)
@@ -221,7 +235,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         addColumn("上传", key: "up", width: 58, alignment: .right)
         addColumn("PID", key: "pid", width: 54, alignment: .right)
 
-        scrollView = NSScrollView(frame: NSRect(x: padding, y: 58, width: width, height: height - 220))
+        scrollView = NSScrollView(frame: NSRect(x: padding, y: 58, width: width, height: height - 254))
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -882,6 +896,9 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         networkLabel.stringValue = "网络  Σ ↓\(SystemFormat.compactRate(down)) ↑\(SystemFormat.compactRate(up))"
         networkLabel.toolTip = "\(host) 上全部进程的实时收发合计（远端设备暂不采集网卡明细）"
 
+        powerLabel.stringValue = "功耗  —"
+        powerChart.values = []
+
         rootButton.title = "显示系统进程…"
         rootButton.isEnabled = false
         footerLabel.stringValue = "共 \(remoteRows.count) 个进程 · 远端每 2 秒刷新"
@@ -931,6 +948,19 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             networkParts.append("\(item.displayName)\(marker) ↓\(SystemFormat.compactRate(item.down)) ↑\(SystemFormat.compactRate(item.up))")
         }
         networkLabel.stringValue = networkParts.isEmpty ? "网络  —" : "网络  " + networkParts.joined(separator: "   ")
+
+        if let chip = snapshot.powerChip {
+            powerLabel.stringValue = String(format: "功耗  %.1f W   CPU %.1f  GPU %.1f  ANE %.1f  RAM %.1f",
+                                            chip, snapshot.powerCPU, snapshot.powerGPU,
+                                            snapshot.powerANE, snapshot.powerRAM)
+            powerLabel.toolTip = String(format: "整机 %.2f W（CPU %.2f · GPU %.2f · ANE %.2f · RAM %.2f）",
+                                        chip, snapshot.powerCPU, snapshot.powerGPU,
+                                        snapshot.powerANE, snapshot.powerRAM)
+        } else {
+            powerLabel.stringValue = "功耗  —"
+            powerLabel.toolTip = "没有读到 Energy Model 功耗数据"
+        }
+        powerChart.values = SystemMonitor.shared.powerHistory
 
         // 悬停看全部网卡：未启用的也列出来，并标出类型
         var tooltip: [String] = ["网卡（★ = 默认路由）"]

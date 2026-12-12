@@ -13,6 +13,8 @@ final class SystemMonitor {
     private let processSampler = ProcessSampler()
     /// 最近一次进程列表（按 CPU 降序）
     private(set) var processes: [ProcessSample] = []
+    /// 最近 60 个整机功耗样本（W），给系统窗口折线用
+    private(set) var powerHistory: [Double] = []
     /// 读不到指标的进程数（root 拥有的）
     var unreadableProcessCount: Int { processSampler.unreadableCount }
 
@@ -88,6 +90,12 @@ final class SystemMonitor {
             }
             DispatchQueue.main.async {
                 self.snapshot = fresh
+                if let chip = fresh.powerChip {
+                    self.powerHistory.append(chip)
+                    if self.powerHistory.count > 60 {
+                        self.powerHistory.removeFirst(self.powerHistory.count - 60)
+                    }
+                }
                 self.processes = list
                 NotificationCenter.default.post(name: Self.didUpdate, object: fresh)
             }
@@ -96,13 +104,14 @@ final class SystemMonitor {
 
     // MARK: - 菜单栏紧凑读数
 
-    /// 菜单栏两行读数用的四组数：CPU%、内存%、下行、上行。关闭或还没采到数据时返回 nil
-    var readoutParts: (cpu: String, mem: String, down: String, up: String, hotspot: Bool)? {
+    /// 菜单栏两行读数用的数：CPU%、内存%、下行、上行、功耗。关闭或还没采到数据时返回 nil
+    var readoutParts: (cpu: String, mem: String, down: String, up: String, power: String, hotspot: Bool)? {
         guard isRunning, !snapshot.sampledAt.timeIntervalSince1970.isZero else { return nil }
         return (SystemFormat.percent(snapshot.cpu),
                 SystemFormat.percent(snapshot.memPercent),
                 SystemFormat.compactRate(snapshot.netDown),
                 SystemFormat.compactRate(snapshot.netUp),
+                SystemFormat.power(snapshot.powerChip),
                 snapshot.hotspotActive)
     }
 
@@ -113,6 +122,7 @@ final class SystemMonitor {
             + " · 内存 \(SystemFormat.percent(snapshot.memPercent))"
             + " · 下行 \(SystemFormat.rate(snapshot.netDown))"
             + " · 上行 \(SystemFormat.rate(snapshot.netUp))"
+            + (snapshot.powerChip.map { " · 功耗 \(String(format: "%.1fW", $0))" } ?? "")
             + (snapshot.tunnelDown + snapshot.tunnelUp > 0
                ? " · 隧道 ↓\(SystemFormat.rate(snapshot.tunnelDown)) ↑\(SystemFormat.rate(snapshot.tunnelUp))" : "")
             + (snapshot.hotspotActive ? " · 热点" : "")

@@ -102,6 +102,16 @@ enum DebugCLI {
             return 0
         }
 
+        // 整机功耗探针：SSH 里没有界面时用命令行取证。
+        if let index = CommandLine.arguments.firstIndex(of: "--power-probe") {
+            var seconds = 8.0
+            if index + 1 < CommandLine.arguments.count,
+               let value = Double(CommandLine.arguments[index + 1]) {
+                seconds = value
+            }
+            return runPowerProbe(seconds: seconds)
+        }
+
         if CommandLine.arguments.contains("--ports-list") {
             let sampler = ProcessSampler()
             _ = sampler.sample()
@@ -282,11 +292,56 @@ enum DebugCLI {
             print("启动链: \(ProcessDetailPanel.shared.valueFor("启动链"))")
             ProcessDetailPanel.shared.hide()
 
+            // 功耗：老系统/VM 上可能没有 Energy Model，此时只打印原因，不当失败。
+            var powerOK = true
+            let powerSampler = PowerSampler()
+            if !powerSampler.isAvailable {
+                print("power: unavailable (\(powerSampler.unavailableReason ?? "unknown")) — 跳过数值断言")
+            } else {
+                _ = powerSampler.read()           // 建立前一帧
+                Thread.sleep(forTimeInterval: 1.0)
+                if let reading = powerSampler.read() {
+                    let inRange = reading.chip >= 0.5 && reading.chip <= 120
+                    print(String(format: "power: cpu %.2f gpu %.2f ane %.2f ram %.2f chip %.2f W ",
+                                 reading.cpu, reading.gpu, reading.ane, reading.ram, reading.chip)
+                          + (inRange ? "✓" : "✗"))
+                    powerOK = inRange
+                } else {
+                    print("power: read returned nil ✗")
+                    powerOK = false
+                }
+            }
+
+            let chart = PowerChartView(frame: NSRect(x: 0, y: 0, width: 320, height: 44))
+            chart.values = (0..<60).map { 1 + Double($0 % 7) }
+            var chartRendered = false
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 320, pixelsHigh: 44,
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                          isPlanar: false, colorSpaceName: .deviceRGB,
+                                          bytesPerRow: 0, bitsPerPixel: 0) {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                chart.draw(chart.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+                chartRendered = rep.representation(using: .png, properties: [:]) != nil
+            }
+            let chartOK = chart.maxValue > 0 && !chart.frame.isEmpty && chartRendered
+            print(String(format: "power chart: max=%.1f ", chart.maxValue)
+                  + "frame=\(chart.frame.isEmpty ? "empty" : "ok") "
+                  + "png=\(chartRendered ? "ok" : "fail") " + (chartOK ? "✓" : "✗"))
+
+            let emptyChart = PowerChartView(frame: NSRect(x: 0, y: 0, width: 320, height: 44))
+            emptyChart.values = []
+            let emptyOK = emptyChart.maxValue == 1
+            print("power chart empty max=\(emptyChart.maxValue) " + (emptyOK ? "✓" : "✗"))
+            powerOK = powerOK && chartOK && emptyOK
+
             let bench = controller.debugScrollBench()
             print(String(format: "scroll bench: %.2f ms/frame, reload=%.2f ms", bench.frameMs, bench.reloadMs))
             controller.hide()
             print("after hide=\(controller.debugFrame)")
-            return chainOK && localChainOK && lookedUpOnce && lookupsStable && cleared && directOK ? 0 : 1
+            return chainOK && localChainOK && lookedUpOnce && lookupsStable && cleared && directOK
+                && powerOK ? 0 : 1
         }
 
         if let index = CommandLine.arguments.firstIndex(of: "--device-menu-selftest") {
@@ -535,6 +590,46 @@ enum DebugCLI {
     }
 }
 
+/// `--power-probe [秒数]`：命令行读数，默认采 8 秒。第一行是 warmup 基线。
+private func runPowerProbe(seconds: Double) -> Int32 {
+    let sampler = PowerSampler()
+    guard sampler.isAvailable else {
+        print("IOReport unavailable")
+        return 0
+    }
+
+    let formatter = DateFormatter()
+    formatter.dateFormat = "HH:mm:ss"
+    let start = Date()
+    let duration = max(seconds, 2)
+    print("\(formatter.string(from: start))  warmup")
+
+    var chips: [Double] = []
+    while true {
+        let elapsed = Date().timeIntervalSince(start)
+        let remaining = duration - elapsed
+        guard remaining > 0 else { break }
+        Thread.sleep(forTimeInterval: min(2.0, max(remaining, 0.2)))
+
+        let stamp = Date()
+        guard let reading = sampler.read() else { continue }
+        chips.append(reading.chip)
+        print(String(format: "%@  cpu %.2f  gpu %.2f  ane %.2f  ram %.2f  chip %.2f W  (dt %.2fs)",
+                     formatter.string(from: stamp), reading.cpu, reading.gpu,
+                     reading.ane, reading.ram, reading.chip, sampler.lastInterval))
+    }
+
+    if chips.isEmpty {
+        print("no power samples")
+    } else {
+        let average = chips.reduce(0, +) / Double(chips.count)
+        let peak = chips.max() ?? 0
+        print(String(format: "average chip %.2f W  max %.2f W  (%d samples)",
+                     average, peak, chips.count))
+    }
+    return 0
+}
+
 /// `--status-readout-probe` 的主流程：渲染四张 PNG，并断言 caps 文字与图标不重叠。
 private func runStatusReadoutProbe(directory: String) -> Int32 {
     let outputURL = URL(fileURLWithPath: directory, isDirectory: true)
@@ -579,7 +674,8 @@ private func runStatusReadoutProbe(directory: String) -> Int32 {
     for variant in variants {
         let view = StatusReadoutView(frame: NSRect(x: 0, y: 0, width: 60, height: height))
         view.glyph = glyph
-        view.update(caps: variant.caps, cpu: "12%", mem: "38%", down: "1.2M", up: "340K")
+        view.update(caps: variant.caps, cpu: "12%", mem: "38%", down: "1.2M", up: "340K",
+                    power: "6.4W")
         let width = view.requiredWidth()
         view.frame = NSRect(x: 0, y: 0, width: width, height: height)
 
