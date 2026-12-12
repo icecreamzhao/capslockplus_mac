@@ -379,16 +379,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Log.info("menu: ────────────")
                 continue
             }
-            let text = entry.attributedTitle.length > 0 ? entry.attributedTitle.string : entry.title
-            let size: CGFloat
-            if entry.attributedTitle.length > 0,
-               let font = entry.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont {
-                size = font.pointSize
-            } else {
-                size = 13
-            }
             let suffix = entry.submenu == nil ? "" : " ▸"
-            Log.info("menu: \(text)\(suffix) enabled=\(entry.isEnabled) size=\(Int(size))")
+            if let attr = entry.attributedTitle, attr.length > 0 {
+                let font = attr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                Log.info("menu: \(attr.string)\(suffix) enabled=\(entry.isEnabled) size=\(Int(font?.pointSize ?? 13))")
+            } else {
+                Log.info("menu: \(entry.title)\(suffix) enabled=\(entry.isEnabled) size=13")
+            }
         }
     }
 
