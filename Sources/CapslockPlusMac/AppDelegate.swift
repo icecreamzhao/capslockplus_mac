@@ -250,6 +250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         item.menu = menu
         statusItem = item
+        if ProcessInfo.processInfo.environment["CAPSLOCK_DUMP_MENU"] != nil {
+            dumpMenu(menu)
+        }
         MenuBarProgressIndicator.shared.attach(item)
         NotificationCenter.default.addObserver(self, selector: #selector(capsStateChanged),
                                                name: .capsLockStateChanged, object: nil)
@@ -366,6 +369,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .font: font,
             .foregroundColor: NSColor.secondaryLabelColor,
         ])
+    }
+
+    /// CAPSLOCK_DUMP_MENU=1 启动时把菜单结构写进日志。
+    /// SSH 会话里 osascript 没有辅助功能权限，读不到真实菜单，只能让程序自己报。
+    private func dumpMenu(_ menu: NSMenu) {
+        for entry in menu.items {
+            if entry.isSeparatorItem {
+                Log.info("menu: ────────────")
+                continue
+            }
+            let text = entry.attributedTitle.length > 0 ? entry.attributedTitle.string : entry.title
+            let size: CGFloat
+            if entry.attributedTitle.length > 0,
+               let font = entry.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont {
+                size = font.pointSize
+            } else {
+                size = 13
+            }
+            let suffix = entry.submenu == nil ? "" : " ▸"
+            Log.info("menu: \(text)\(suffix) enabled=\(entry.isEnabled) size=\(Int(size))")
+        }
     }
 
     private func showTapFailureAlert() {
