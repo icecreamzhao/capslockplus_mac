@@ -37,6 +37,9 @@ struct RemoteDevice: Decodable {
 struct RemoteHost: Decodable {
     var cpuPercent: Double?
     var memPercent: Double?
+    var gpuPercent: Double?
+    /// Linux 的原始读数（如 `"0@1000000000Hz"`），Windows 为 nil。
+    var gpuRaw: String?
     var cores: Int?
     var load1: Double?
     var uptime: Int?
@@ -45,12 +48,16 @@ struct RemoteHost: Decodable {
         case cores, load1, uptime
         case cpuPercent = "cpu_percent"
         case memPercent = "mem_percent"
+        case gpuPercent = "gpu_percent"
+        case gpuRaw = "gpu_raw"
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         cpuPercent = RemoteDecoding.double(container, .cpuPercent)
         memPercent = RemoteDecoding.double(container, .memPercent)
+        gpuPercent = RemoteDecoding.double(container, .gpuPercent)
+        gpuRaw = RemoteDecoding.optionalString(container, .gpuRaw)
         cores = RemoteDecoding.int(container, .cores)
         load1 = RemoteDecoding.double(container, .load1)
         uptime = RemoteDecoding.int(container, .uptime)
@@ -78,9 +85,11 @@ struct RemoteProcess: Decodable {
     let netTX: UInt64
     let netRXRate: Double
     let netTXRate: Double
+    /// 进程 GPU 占用 0...100；没有 GPU client 的进程没有这个键，保持 nil。
+    let gpu: Double?
 
     enum CodingKeys: String, CodingKey {
-        case name, pid, ports, cpu, rss, footprint, threads
+        case name, pid, ports, cpu, rss, footprint, threads, gpu
         case deviceID = "device_id"
         case hostname
         case instanceID = "instance_id"
@@ -116,6 +125,7 @@ struct RemoteProcess: Decodable {
         netTX = RemoteDecoding.uint64(container, .netTX) ?? 0
         netRXRate = RemoteDecoding.double(container, .netRXRate) ?? 0
         netTXRate = RemoteDecoding.double(container, .netTXRate) ?? 0
+        gpu = RemoteDecoding.double(container, .gpu)
     }
 }
 

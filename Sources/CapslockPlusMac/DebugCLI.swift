@@ -919,6 +919,7 @@ private func runRemoteSelfTest() -> Int32 {
     let peers = RemoteClient.peers
     var successes = 0
     var hostFailures = 0
+    var gpuFailures = 0
 
     for peer in peers {
         let started = Date()
@@ -949,12 +950,21 @@ private func runRemoteSelfTest() -> Int32 {
             func number(_ value: Double?, _ format: String) -> String {
                 value.map { String(format: format, $0) } ?? "-"
             }
+            let gpuText = host.gpuPercent.map { String(format: "%.1f%%", $0) } ?? "—"
+            var gpuMark = "✓"
+            if let gpu = host.gpuPercent, !(0...100).contains(gpu) {
+                gpuMark = "✗"
+                gpuFailures += 1
+            }
+            let rawSuffix = host.gpuRaw.flatMap { $0.isEmpty ? nil : " (raw \($0))" } ?? ""
             print("peer \(peerDisplay)  host"
                   + " cpu=\(number(host.cpuPercent, "%.1f%%"))"
                   + " mem=\(number(host.memPercent, "%.1f%%"))"
+                  + " gpu=\(gpuText) \(gpuMark)"
                   + " cores=\(host.cores.map { String($0) } ?? "-")"
                   + " load1=\(number(host.load1, "%.2f"))"
-                  + " uptime=\(host.uptime.map { String($0) } ?? "-")")
+                  + " uptime=\(host.uptime.map { String($0) } ?? "-")"
+                  + rawSuffix)
         case .failure(let error):
             hostFailures += 1
             print("peer \(peerDisplay)  host FAIL \(RemoteClient.summary(of: error))")
@@ -984,52 +994,81 @@ private func runRemoteSelfTest() -> Int32 {
         }
     }
 
-    if let firstDevice = devices.first {
+    var anyProcessGPU = false
+    var firstDeviceProcesses: [RemoteProcess] = []
+    var outOfRangeGPU = 0
+
+    for device in devices {
         let processes: [RemoteProcess]
         let processesResult = remoteProbeWait(timeout: 10) {
-            RemoteClient.shared.fetchProcesses(hostname: firstDevice.hostname, limit: 500, completion: $0)
+            RemoteClient.shared.fetchProcesses(hostname: device.hostname, limit: 500, completion: $0)
         }
         switch processesResult {
         case .success(let list):
             processes = list
         case .failure(let error):
-            print("processes: FAIL \(RemoteClient.summary(of: error))")
+            print("processes \(device.hostname): FAIL \(RemoteClient.summary(of: error))")
             processes = []
         }
-
+        if device.hostname == devices.first?.hostname {
+            firstDeviceProcesses = processes
+        }
         if processes.isEmpty {
-            print("processes: none")
-        } else {
-            let head = processes.prefix(3).map {
-                String(format: "%@/%d %.1f%%", $0.name as NSString, $0.pid, $0.cpu)
-            }.joined(separator: " | ")
-            print("processes: \(head)")
+            print("processes \(device.hostname): none")
+            continue
+        }
 
-            if let firstProcess = processes.first, firstProcess.instanceID != 0 {
-                let detailResult = remoteProbeWait(timeout: 10) {
-                    RemoteClient.shared.fetchInstance(id: firstProcess.instanceID, completion: $0)
-                }
-                switch detailResult {
-                case .success(let detail):
-                    print("detail: argv=\(detail.argv.count)")
-                case .failure(let error):
-                    print("detail: FAIL \(RemoteClient.summary(of: error))")
-                }
+        let withGPU = processes.compactMap { process in
+            process.gpu.map { (process: process, value: $0) }
+        }
+        if !withGPU.isEmpty { anyProcessGPU = true }
+        outOfRangeGPU += withGPU.filter { !(0...100).contains($0.value) }.count
+        let top = withGPU.sorted { $0.value > $1.value }.prefix(2).map {
+            String(format: "%@/%d %.1f%%", $0.process.name as NSString, $0.process.pid, $0.value)
+        }.joined(separator: " | ")
+        print("\(device.hostname) processes with gpu: \(withGPU.count)/\(processes.count)"
+              + "  top: \(top.isEmpty ? "—" : top)")
+    }
 
-                let chainResult = remoteProbeWait(timeout: 10) {
-                    RemoteClient.fetchChain(instanceID: firstProcess.instanceID, completion: $0)
-                }
-                switch chainResult {
-                case .success(let chain):
-                    let elapsed = chain.elapsedMS.map { " \($0)ms" } ?? ""
-                    print("chain: \(chain.pathText)   engine=\(chain.engine)\(elapsed)")
-                    print("source: \(chain.sourceText ?? "-")")
-                case .failure(let error):
-                    print("chain: FAIL \(RemoteClient.summary(of: error))")
-                }
-            } else {
-                print("detail: argv=0 (无 instance_id)")
+    if outOfRangeGPU > 0 {
+        print("processes gpu range: \(outOfRangeGPU) 条越界（要求 0...100）✗")
+        gpuFailures += 1
+    }
+    if !anyProcessGPU {
+        print("processes gpu: 没有任何设备的进程带非空 gpu ✗")
+        gpuFailures += 1
+    }
+
+    if !firstDeviceProcesses.isEmpty {
+        let head = firstDeviceProcesses.prefix(3).map {
+            String(format: "%@/%d %.1f%%", $0.name as NSString, $0.pid, $0.cpu)
+        }.joined(separator: " | ")
+        print("processes: \(head)")
+
+        if let firstProcess = firstDeviceProcesses.first, firstProcess.instanceID != 0 {
+            let detailResult = remoteProbeWait(timeout: 10) {
+                RemoteClient.shared.fetchInstance(id: firstProcess.instanceID, completion: $0)
             }
+            switch detailResult {
+            case .success(let detail):
+                print("detail: argv=\(detail.argv.count)")
+            case .failure(let error):
+                print("detail: FAIL \(RemoteClient.summary(of: error))")
+            }
+
+            let chainResult = remoteProbeWait(timeout: 10) {
+                RemoteClient.fetchChain(instanceID: firstProcess.instanceID, completion: $0)
+            }
+            switch chainResult {
+            case .success(let chain):
+                let elapsed = chain.elapsedMS.map { " \($0)ms" } ?? ""
+                print("chain: \(chain.pathText)   engine=\(chain.engine)\(elapsed)")
+                print("source: \(chain.sourceText ?? "-")")
+            case .failure(let error):
+                print("chain: FAIL \(RemoteClient.summary(of: error))")
+            }
+        } else {
+            print("detail: argv=0 (无 instance_id)")
         }
     }
 
@@ -1039,6 +1078,10 @@ private func runRemoteSelfTest() -> Int32 {
     }
     guard hostFailures == 0 else {
         print("remote-selftest FAILED (\(successes)/\(peers.count) peers, host failures \(hostFailures))")
+        return 1
+    }
+    guard gpuFailures == 0 else {
+        print("remote-selftest FAILED (\(successes)/\(peers.count) peers, gpu failures \(gpuFailures))")
         return 1
     }
     print("remote-selftest OK (\(successes)/\(peers.count) peers)")

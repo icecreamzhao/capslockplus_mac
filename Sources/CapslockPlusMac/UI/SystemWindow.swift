@@ -928,7 +928,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         remoteRows = processes.map { process in
             ProcessSample(pid: process.pid, name: process.name, cpu: process.cpu,
                           memory: process.rss, ports: process.ports, measurable: true,
-                          down: process.netRXRate, up: process.netTXRate)
+                          down: process.netRXRate, up: process.netTXRate, gpu: process.gpu)
         }
         var mapping: [pid_t: Int64] = [:]
         for process in processes where process.instanceID != 0 {
@@ -991,8 +991,15 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         networkLabel.stringValue = "网络  Σ ↓\(SystemFormat.compactRate(down)) ↑\(SystemFormat.compactRate(up))"
         networkLabel.toolTip = "\(host) 上全部进程的实时收发合计（远端设备暂不采集网卡明细）"
 
-        // 功耗来自 macOS IOReport，远端没有等价接口：整行隐藏，frame 保持不动。
-        powerLabel.isHidden = true
+        // 功耗来自 macOS IOReport，远端没有等价接口：这一行改显示整机 GPU 占用。
+        // 0 和 nil 要区分开：0 是"测到了但空闲"，nil 才是"没有可用来源"。
+        if let gpu = remoteHost?.gpuPercent {
+            powerLabel.stringValue = String(format: "GPU %.0f%%", gpu)
+        } else {
+            powerLabel.stringValue = "GPU —"
+        }
+        powerLabel.toolTip = "远端 GPU：Windows 为 PDH 引擎占用，Linux 为 Mali devfreq load（仅整机）；\"—\" 表示该设备没有可用来源"
+        powerLabel.isHidden = false
         powerChart.isHidden = true
 
         rootButton.title = "显示系统进程…"
@@ -1011,7 +1018,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
 
     private func updatePowerVisibility() {
         let remote = remoteHostname != nil
-        powerLabel.isHidden = remote
+        // 远端这一行仍要显示 GPU，只是没有功耗折线
+        powerLabel.isHidden = false
         powerChart.isHidden = remote
     }
 
