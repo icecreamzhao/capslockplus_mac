@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func refreshCapsIndicator() {
-        capsLockItem?.title = "大写锁定：\(HIDCapsLock.shared.isLocked ? "开" : "关")"
+        setStatusText(capsLockItem, "　　大写锁定：\(HIDCapsLock.shared.isLocked ? "开" : "关")")
         refreshStatusTitle()
     }
 
@@ -123,12 +123,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         gifToolItem?.title = GifTool.shared.isRunning ? "录屏转 GIF…（转换中）" : "录屏转 GIF…"
         gifToolItem?.isEnabled = !GifTool.shared.isRunning
-        permissionItem?.title = "辅助功能权限状态：\(AX.isTrusted ? "已授权" : "未授权")"
+        setStatusText(permissionItem, "　　辅助功能权限：\(AX.isTrusted ? "已授权" : "未授权")")
         remapItem?.title = remapTitle
         refreshLoginItemMenuItem()
-        secureInputItem?.title = secureInputTitle
-        inputSourceItem?.title = "输入法：\(InputSource.currentName() ?? "未知")"
-        capsLockItem?.title = "大写锁定：\(HIDCapsLock.shared.isLocked ? "开" : "关")"
+        setStatusText(secureInputItem, "　　" + secureInputTitle)
+        setStatusText(inputSourceItem, "　　输入法：\(InputSource.currentName() ?? "未知")")
+        setStatusText(capsLockItem, "　　大写锁定：\(HIDCapsLock.shared.isLocked ? "开" : "关")")
         refreshWindowBindingsMenu()
         refreshCapsIndicator()
     }
@@ -193,25 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(loginItem)
         loginItemItem = loginItem
 
-        let permission = NSMenuItem(title: "辅助功能权限状态：未知", action: nil, keyEquivalent: "")
-        permission.isEnabled = false
-        menu.addItem(permission)
-        permissionItem = permission
-
-        let secureInput = NSMenuItem(title: secureInputTitle, action: nil, keyEquivalent: "")
-        secureInput.isEnabled = false
-        menu.addItem(secureInput)
-        secureInputItem = secureInput
-
-        let inputSourceItem = NSMenuItem(title: "输入法：未知", action: nil, keyEquivalent: "")
-        inputSourceItem.isEnabled = false
-        menu.addItem(inputSourceItem)
-        self.inputSourceItem = inputSourceItem
-
-        let capsLockItem = NSMenuItem(title: "大写锁定：未知", action: nil, keyEquivalent: "")
-        capsLockItem.isEnabled = false
-        menu.addItem(capsLockItem)
-        self.capsLockItem = capsLockItem
+        menu.addItem(.separator())
 
         menu.addItem(menuItem("活动监视器…", action: #selector(toggleSystemWindow)))
 
@@ -228,6 +210,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         windowBindings.submenu = windowBindingsSubmenu
         menu.addItem(windowBindings)
         windowBindingsMenu = windowBindingsSubmenu
+
+        menu.addItem(.separator())
+
+        let statusHeader = NSMenuItem(title: "状态", action: nil, keyEquivalent: "")
+        statusHeader.attributedTitle = NSAttributedString(string: "状态", attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ])
+        statusHeader.isEnabled = false
+        menu.addItem(statusHeader)
+
+        let permission = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        permission.isEnabled = false
+        setStatusText(permission, "　　辅助功能权限：未知")
+        menu.addItem(permission)
+        permissionItem = permission
+
+        let secureInput = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        secureInput.isEnabled = false
+        setStatusText(secureInput, "　　" + secureInputTitle)
+        menu.addItem(secureInput)
+        secureInputItem = secureInput
+
+        let inputSourceItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        inputSourceItem.isEnabled = false
+        setStatusText(inputSourceItem, "　　输入法：未知")
+        menu.addItem(inputSourceItem)
+        self.inputSourceItem = inputSourceItem
+
+        let capsLockItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        capsLockItem.isEnabled = false
+        setStatusText(capsLockItem, "　　大写锁定：未知")
+        menu.addItem(capsLockItem)
+        self.capsLockItem = capsLockItem
 
         menu.addItem(.separator())
         menu.addItem(menuItem("退出", action: #selector(quit)))
@@ -275,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let on = SecureInput.isEnabled()
         guard on != secureInputOn else { return }
         secureInputOn = on
-        secureInputItem?.title = secureInputTitle
+        setStatusText(secureInputItem, "　　" + secureInputTitle)
 
         if on {
             let name = SecureInput.ownerName()
@@ -342,6 +358,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// 只读状态行统一走 attributedTitle，避免之后被 .title 覆盖回 13pt 默认样式
+    private func setStatusText(_ item: NSMenuItem?, _ text: String) {
+        guard let item else { return }
+        let font = NSFont.systemFont(ofSize: 11)
+        item.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+    }
+
     private func showTapFailureAlert() {
         let alert = NSAlert()
         alert.messageText = "无法监听键盘事件"
@@ -365,12 +391,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var loginItemTitle: String {
-        "开机自启：\(LoginItem.isEnabled() ? "开" : "关")"
+        "登录时启动：\(LoginItem.isEnabled() ? "开" : "关")"
     }
 
     private func refreshLoginItemMenuItem() {
         let enabled = LoginItem.isEnabled()
-        loginItemItem?.title = "开机自启：\(enabled ? "开" : "关")"
+        loginItemItem?.title = "登录时启动：\(enabled ? "开" : "关")"
         loginItemItem?.state = enabled ? .on : .off
     }
 
