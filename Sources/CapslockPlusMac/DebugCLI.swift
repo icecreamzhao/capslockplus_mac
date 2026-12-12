@@ -302,8 +302,9 @@ enum DebugCLI {
                 Thread.sleep(forTimeInterval: 1.0)
                 if let reading = powerSampler.read() {
                     let inRange = reading.chip >= 0.5 && reading.chip <= 120
-                    print(String(format: "power: cpu %.2f gpu %.2f ane %.2f ram %.2f chip %.2f W ",
-                                 reading.cpu, reading.gpu, reading.ane, reading.ram, reading.chip)
+                    print(String(format: "power: cpu %.2f (%@) gpu %.2f ane %.2f ram %.2f chip %.2f W ",
+                                 reading.cpu, reading.cpuSource as NSString,
+                                 reading.gpu, reading.ane, reading.ram, reading.chip)
                           + (inRange ? "✓" : "✗"))
                     powerOK = inRange
                 } else {
@@ -614,9 +615,10 @@ private func runPowerProbe(seconds: Double) -> Int32 {
         let stamp = Date()
         guard let reading = sampler.read() else { continue }
         chips.append(reading.chip)
-        print(String(format: "%@  cpu %.2f  gpu %.2f  ane %.2f  ram %.2f  chip %.2f W  (dt %.2fs)",
+        print(String(format: "%@  cpu %.2f  gpu %.2f  ane %.2f  ram %.2f  chip %.2f W  cpuSource=%@  (dt %.2fs)",
                      formatter.string(from: stamp), reading.cpu, reading.gpu,
-                     reading.ane, reading.ram, reading.chip, sampler.lastInterval))
+                     reading.ane, reading.ram, reading.chip,
+                     reading.cpuSource as NSString, sampler.lastInterval))
     }
 
     if chips.isEmpty {
