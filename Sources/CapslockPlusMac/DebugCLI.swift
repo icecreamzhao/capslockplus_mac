@@ -248,16 +248,18 @@ enum DebugCLI {
             func columnSlack(_ columns: [(key: String, width: CGFloat, minWidth: CGFloat)],
                              available: CGFloat) -> CGFloat {
                 let sum = columns.reduce(CGFloat(0)) { $0 + $1.width }
-                return available - (sum + metrics.spacing)
+                let gaps = CGFloat(max(columns.count - 1, 0)) * metrics.spacing
+                return available - (sum + gaps)
             }
             func columnLine(_ columns: [(key: String, width: CGFloat, minWidth: CGFloat)],
                             available: CGFloat) -> String {
                 let sum = columns.reduce(CGFloat(0)) { $0 + $1.width }
+                let gaps = CGFloat(max(columns.count - 1, 0)) * metrics.spacing
                 let slack = columnSlack(columns, available: available)
                 let fields = columns.map { "\($0.key):\(Int($0.width.rounded()))" }
                     .joined(separator: " ")
                 return "cols @\(Int(available))  \(fields)"
-                    + "  sumW=\(Int((sum + metrics.spacing).rounded()))"
+                    + "  sumW=\(Int((sum + gaps).rounded()))"
                     + " slack=\(String(format: "%.1f", slack))"
             }
             let slack620 = columnSlack(cols620, available: 620)
