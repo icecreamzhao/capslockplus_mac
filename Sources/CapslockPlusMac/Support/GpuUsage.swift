@@ -59,7 +59,8 @@ final class GpuUsageSampler {
         lastClients = next
 
         for (pid, gain) in gains {
-            snapshot.percent[pid] = min(100, Double(gain) / elapsed * 100)
+            // gain 是纳秒，elapsed 是秒：先换成秒再算比例，少除 1e9 会把 4% 算成 4e9% 再被 100 截断
+            snapshot.percent[pid] = min(100, Double(gain) / 1e9 / elapsed * 100)
         }
         return snapshot
     }

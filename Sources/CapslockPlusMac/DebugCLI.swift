@@ -326,7 +326,10 @@ enum DebugCLI {
             let gpuPositive = gpuSecond.percent.values.contains { $0 > 0 }
             let gpuCappedOK = gpuSecond.percent.values.allSatisfy { $0 <= 100 }
             let gpuTotalOK = gpuSecond.totalNs > 0
-            let gpuOK = gpuAvailableOK && gpuPositive && gpuCappedOK && gpuTotalOK
+            // 全机 GPU 时间加起来不可能超过墙钟时间太多；超过 105% 说明单位换算又错了
+            let gpuAggregate = Double(gpuSecond.totalNs) / 1e9 / gpuElapsed * 100
+            let gpuAggregateOK = gpuAggregate <= 105
+            let gpuOK = gpuAvailableOK && gpuPositive && gpuCappedOK && gpuTotalOK && gpuAggregateOK
             print("gpu sample " + (gpuOK ? "✓" : "✗")
                   + " available=\(gpuAvailableOK ? 1 : 0)"
                   + " positive=\(gpuPositive ? 1 : 0)"
