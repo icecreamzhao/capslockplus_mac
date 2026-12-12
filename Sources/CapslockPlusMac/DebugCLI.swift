@@ -160,6 +160,14 @@ enum DebugCLI {
             return 0
         }
 
+        if let index = CommandLine.arguments.firstIndex(of: "--status-readout-probe") {
+            let directory = index + 1 < CommandLine.arguments.count
+                && !CommandLine.arguments[index + 1].hasPrefix("-")
+                ? CommandLine.arguments[index + 1]
+                : "/tmp/capslock-readout"
+            return runStatusReadoutProbe(directory: directory)
+        }
+
         if let index = CommandLine.arguments.firstIndex(of: "--proc-detail"),
            index + 1 < CommandLine.arguments.count,
            let pid = pid_t(CommandLine.arguments[index + 1]) {
@@ -525,6 +533,142 @@ enum DebugCLI {
 
         return nil
     }
+}
+
+/// `--status-readout-probe` 的主流程：渲染四张 PNG，并断言 caps 文字与图标不重叠。
+private func runStatusReadoutProbe(directory: String) -> Int32 {
+    let outputURL = URL(fileURLWithPath: directory, isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
+    } catch {
+        print("probe: cannot create \(outputURL.path): \(error)")
+        return 2
+    }
+
+    let glyph: NSImage
+    if let path = Bundle.main.path(forResource: "MenuCat", ofType: "pdf"),
+       let image = NSImage(contentsOfFile: path) {
+        image.isTemplate = true
+        glyph = image
+    } else if let fallback = NSImage(systemSymbolName: "capsule.portrait",
+                                     accessibilityDescription: nil) {
+        print("probe: MenuCat.pdf missing, using capsule.portrait")
+        glyph = fallback
+    } else {
+        print("probe: MenuCat.pdf missing and no fallback glyph")
+        return 2
+    }
+
+    let height: CGFloat = 22
+    let scale: CGFloat = 2
+    let dark = NSColor(srgbRed: 0x1E / 255.0, green: 0x1E / 255.0,
+                       blue: 0x1E / 255.0, alpha: 1)
+    let light = NSColor(srgbRed: 0xED / 255.0, green: 0xED / 255.0,
+                        blue: 0xED / 255.0, alpha: 1)
+    let variants: [(tag: String, caps: Bool, appearance: NSAppearance.Name, background: NSColor)] = [
+        ("on-dark", true, .darkAqua, dark),
+        ("off-dark", false, .darkAqua, dark),
+        ("on-light", true, .aqua, light),
+        ("off-light", false, .aqua, light),
+    ]
+
+    var failures: [String] = []
+    var blockWidths: [CGFloat] = []
+    var printedGeometry = false
+
+    for variant in variants {
+        let view = StatusReadoutView(frame: NSRect(x: 0, y: 0, width: 60, height: height))
+        view.glyph = glyph
+        view.update(caps: variant.caps, cpu: "12%", mem: "38%", down: "1.2M", up: "340K")
+        let width = view.requiredWidth()
+        view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+
+        let geometry = view.debugGeometry()
+        blockWidths.append(geometry.capsBlockWidth)
+        let overlap = geometry.capsText.maxY > geometry.icon.minY + 0.001
+        if overlap {
+            failures.append("\(variant.tag): caps-text overlaps icon")
+        }
+        for (name, rect) in [("caps-text", geometry.capsText), ("icon", geometry.icon)] {
+            if !view.bounds.contains(rect) {
+                failures.append("\(variant.tag): \(name) \(rectDescription(rect)) outside bounds")
+            }
+        }
+        if !printedGeometry {
+            printedGeometry = true
+            print(String(format: "width: %.1f", width))
+            print("caps-text: \(rectDescription(geometry.capsText))")
+            print("icon:      \(rectDescription(geometry.icon))")
+            print("overlap:   \(overlap ? "FAIL" : "none")")
+        }
+
+        guard let appearance = NSAppearance(named: variant.appearance) else {
+            failures.append("\(variant.tag): missing appearance")
+            continue
+        }
+        view.appearance = appearance
+
+        let pixelWidth = Int((width * scale).rounded(.up))
+        let pixelHeight = Int((height * scale).rounded(.up))
+        guard let cg = CGContext(data: nil, width: pixelWidth, height: pixelHeight,
+                                 bitsPerComponent: 8, bytesPerRow: 0,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            failures.append("\(variant.tag): cannot create bitmap")
+            continue
+        }
+        // 让点坐标按 2x 落到像素上，同时模拟 NSView.isFlipped 的 y 向下坐标系。
+        cg.scaleBy(x: scale, y: scale)
+        cg.translateBy(x: 0, y: height)
+        cg.scaleBy(x: 1, y: -1)
+
+        let context = NSGraphicsContext(cgContext: cg, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        appearance.performAsCurrentDrawingAppearance {
+            variant.background.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            view.draw(view.bounds)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let image = cg.makeImage() else {
+            failures.append("\(variant.tag): cannot snapshot")
+            continue
+        }
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            failures.append("\(variant.tag): cannot encode PNG")
+            continue
+        }
+        let fileURL = outputURL.appendingPathComponent("\(variant.tag).png")
+        do {
+            try png.write(to: fileURL)
+            print("wrote \(fileURL.path)")
+        } catch {
+            failures.append("\(variant.tag): cannot write \(fileURL.path): \(error)")
+        }
+    }
+
+    if let first = blockWidths.first {
+        let stable = blockWidths.allSatisfy { abs($0 - first) < 0.001 }
+        print(String(format: "caps-block-width: %.1f (%@)", first,
+                     stable ? "stable" : "FAIL"))
+        if !stable {
+            failures.append("capsBlockWidth differs: \(blockWidths)")
+        }
+    }
+
+    if failures.isEmpty { return 0 }
+    for failure in failures {
+        FileHandle.standardError.write(Data("probe FAILED: \(failure)\n".utf8))
+    }
+    return 1
+}
+
+private func rectDescription(_ rect: NSRect) -> String {
+    String(format: "(%.1f, %.1f, %.1f, %.1f)",
+           rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)
 }
 
 /// `--device-menu-selftest` 的主流程：锁定"重建设备菜单不能把模式打回本机"。

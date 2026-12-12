@@ -8,7 +8,7 @@ import AppKit
 /// 这个视图盖在按钮上，自己画图标 + 两行文字，`hitTest` 返回 nil 让点击穿透到按钮。
 final class StatusReadoutView: NSView {
     private enum Metrics {
-        static let iconSize: CGFloat = 17
+        static let iconSizeBelowText: CGFloat = 13
         static let iconGap: CGFloat = 5
         static let columnGap: CGFloat = 8
         static let labelFont = NSFont.systemFont(ofSize: 7.5, weight: .medium)
@@ -59,10 +59,6 @@ final class StatusReadoutView: NSView {
 
     private func columns() -> [Column] {
         var result: [Column] = []
-        if capsOn {
-            let width = textWidth("CAPS", font: Metrics.capsFont)
-            result.append(Column(label: "CAPS", value: "", labelFont: Metrics.capsFont, width: width))
-        }
         // 列宽必须按"最宽可能值"预留：8% → 16% → 100% 位数变化时若跟着算宽度，
         // 列位置和整个状态栏长度都会变，看起来就是数字在跳。
         if !cpuText.isEmpty {
@@ -84,14 +80,52 @@ final class StatusReadoutView: NSView {
         return result
     }
 
-    /// 需要的总宽度：图标 + 各列 + 列间距
+    /// caps 区块宽度：永远按较宽的那个状态预留，否则 on/off 切换时整条状态栏会抖。
+    private var capsBlockWidth: CGFloat {
+        max(Metrics.iconSizeBelowText, textWidth("caps off", font: Metrics.capsFont))
+    }
+
+    /// 需要的总宽度：caps 区块 + 各列 + 列间距
     func requiredWidth() -> CGFloat {
         let list = columns()
         let columnsWidth = list.reduce(CGFloat(0)) { $0 + $1.width }
             + CGFloat(max(list.count - 1, 0)) * Metrics.columnGap
         let hotspotWidth = hotspot ? Metrics.hotspotWidth : 0
-        let content = Metrics.iconSize + Metrics.iconGap + hotspotWidth + columnsWidth
+        let content = capsBlockWidth + Metrics.iconGap + hotspotWidth + columnsWidth
         return ceil(content + 6)          // 两侧各留 3pt，别贴着图标
+    }
+
+    struct DebugGeometry {
+        let capsBlockWidth: CGFloat
+        let capsText: NSRect
+        let icon: NSRect
+    }
+
+    /// 给 `--status-readout-probe` 用：返回与 draw 同一套计算出的几何。
+    func debugGeometry() -> DebugGeometry {
+        let layout = capsLayout(in: bounds)
+        return DebugGeometry(capsBlockWidth: layout.block.width,
+                             capsText: layout.text,
+                             icon: layout.icon)
+    }
+
+    private typealias CapsLayout = (block: NSRect, text: NSRect, icon: NSRect)
+
+    /// 左侧 caps 区块：上行文字、下行图标，横向都居中于同一块宽度。
+    private func capsLayout(in bounds: NSRect) -> CapsLayout {
+        let blockHeight = Metrics.labelHeight + Metrics.valueHeight
+        let top = max((bounds.height - blockHeight) / 2, 0)
+        var x: CGFloat = 3
+        if hotspot { x += Metrics.hotspotWidth }
+        let width = capsBlockWidth
+        let iconSize = Metrics.iconSizeBelowText
+        let block = NSRect(x: x, y: top, width: width, height: blockHeight)
+        let text = NSRect(x: x, y: top, width: width, height: Metrics.labelHeight)
+        let icon = NSRect(x: x + (width - iconSize) / 2,
+                          y: top + Metrics.labelHeight,
+                          width: iconSize,
+                          height: Metrics.valueHeight)
+        return (block: block, text: text, icon: icon)
     }
 
     /// 列宽只看标签和最坏情况的数值样本，**不看当前值** ——
@@ -113,41 +147,41 @@ final class StatusReadoutView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let height = bounds.height
-        let blockHeight = Metrics.labelHeight + Metrics.valueHeight
-        let top = max((height - blockHeight) / 2, 0)
 
-        var x: CGFloat = 3
         if hotspot, let wifi = NSImage(systemSymbolName: "wifi", accessibilityDescription: "热点") {
             let size: CGFloat = 9
-            let rect = NSRect(x: x, y: (height - size) / 2, width: size, height: size)
+            let rect = NSRect(x: 3, y: (height - size) / 2, width: size, height: size)
             let orange = wifi.withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
             orange?.draw(in: rect)
-            x += Metrics.hotspotWidth
-        }
-        if let glyph {
-            let iconRect = NSRect(x: x, y: (height - Metrics.iconSize) / 2,
-                                  width: Metrics.iconSize, height: Metrics.iconSize)
-            tinted(glyph).draw(in: iconRect)
-            x += Metrics.iconSize + Metrics.iconGap
         }
 
+        let caps = capsLayout(in: bounds)
+        draw(text: capsOn ? "caps on" : "caps off", font: Metrics.capsFont,
+             color: capsOn ? .systemOrange : .secondaryLabelColor,
+             rect: caps.text, alignment: .center)
+        if let glyph {
+            tinted(glyph).draw(in: caps.icon)
+        }
+
+        var x = caps.block.maxX + Metrics.iconGap
         for column in columns() {
-            draw(text: column.label, font: column.labelFont, color: column.labelFont === Metrics.capsFont
-                 ? .systemOrange : .secondaryLabelColor,
-                 rect: NSRect(x: x, y: top, width: column.width, height: Metrics.labelHeight),
-                 rightAligned: true)
+            draw(text: column.label, font: column.labelFont, color: .secondaryLabelColor,
+                 rect: NSRect(x: x, y: caps.block.minY, width: column.width,
+                              height: Metrics.labelHeight),
+                 alignment: .right)
             if !column.value.isEmpty {
                 draw(text: column.value, font: Metrics.valueFont, color: .labelColor,
-                     rect: NSRect(x: x, y: top + Metrics.labelHeight, width: column.width,
-                                  height: Metrics.valueHeight), rightAligned: true)
+                     rect: NSRect(x: x, y: caps.block.minY + Metrics.labelHeight, width: column.width,
+                                  height: Metrics.valueHeight), alignment: .right)
             }
             x += column.width + Metrics.columnGap
         }
     }
 
-    private func draw(text: String, font: NSFont, color: NSColor, rect: NSRect, rightAligned: Bool = false) {
+    private func draw(text: String, font: NSFont, color: NSColor, rect: NSRect,
+                      alignment: NSTextAlignment = .left) {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = rightAligned ? .right : .left
+        paragraph.alignment = alignment
         paragraph.lineBreakMode = .byClipping
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
