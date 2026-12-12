@@ -245,8 +245,6 @@ GET /v1/instances/{id}                    单条详情（含启动参数）
 - **采样与界面** `Support/SystemMonitor`（后台队列定时采样、默认 2 秒）→ `UI/SystemWindow`（活动监视器
   窗口）、`UI/StatusReadoutView`（菜单栏两行读数）、`UI/RemoteDevices`（设备下拉框，远端走 `capsql-api`）；
   这一层由菜单打开，不占键位
-- **进程遥测** `Telemetry/`：2 秒 tick、策略只挑热进程、SQLite 缓冲 + 合批补传，POST 到 `capsql-api`
-  （独立仓库）再落 PostgreSQL + TimescaleDB；其它机器用 `capsql-agent` 走同一个接口
 
-两条数据流互不干扰：按键链路是「tap → CapsState → Action → Support」，采样与遥测各有自己的 tick，
+按键链路与采样互不干扰：按键链路是「tap → CapsState → Action → Support」，采样有自己的 tick，
 不跟着按键走；所有本地数据都在 `~/.config/capslock-plus-mac/`。

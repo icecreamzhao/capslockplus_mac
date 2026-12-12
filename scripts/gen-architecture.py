@@ -205,23 +205,11 @@ y = b5 + 48
 ]])
 y = b6 + 48
 
-# ================= 7 进程遥测 =================
-(p7, t7, b7) = band("进程遥测　·　本机 2 秒一采 → 自建后端（写要鉴权，读只在内网）", "#f4f2ec", "#c3b28f", "#6b5423", [[
-    ("TelemetryAgent", ["2 秒 tick · 策略只挑热进程", "冷进程降频，避免写爆库"], 470),
-    ("TelemetryBuffer", ["SQLite 缓冲 · 合批（≤5000 条）", "慢链路减半 · 连续 3 次失败转每小时"], 500),
-    ("TelemetryUploader", ["POST /v1/samples（带设备 token）", "补传按 created_at 顺序"], 470),
-], [
-    ("capsql-api", ["FastAPI + psycopg3 · 0.0.0.0:8787", "写入鉴权 · 读取免鉴权（仅内网）"], 520),
-    ("PostgreSQL 17 + TimescaleDB", ["process_latest / process_now 视图", "10 分钟兜底关僵尸实例"], 560),
-    ("capsql-agent（其它机器）", ["Linux / Windows 采集器，同样 2 秒一采", "队列 + 退避，断网后补传"], 520),
-]])
-y = b7 + 48
-
-# ================= 8 本地数据 =================
+# ================= 7 本地数据 =================
 (p8, t8, b8) = band("本地数据　（都不进仓库）", "#f7f7f8", "#b8b8bf", "#3f3f46", [[
     ("keymap.json · windows.json", ["键位表 · 窗口绑定"], 460),
     ("dict.sqlite · dict-assets/", ["2.9GB 词库 · 7.6GB 读音资源", "自备 mdx 转换，不随仓库分发"], 520),
-    ("youdao.json · keychain.pass", ["翻译凭据与口令，mode 600", "telemetry.json 由 root 写（设备 token）"], 580),
+    ("youdao.json · keychain.pass", ["翻译凭据与口令，mode 600"], 580),
 ]])
 
 # ================= 跨层箭头 =================
@@ -237,11 +225,8 @@ panel_cx = dic[1][0][0] + dic[1][0][1] / 2
 d.path([(tr_x, b3), (tr_x, b3 + 22), (W - PAD + 20, b3 + 22), (W - PAD + 20, panel_y - 26),
         (panel_cx, panel_y - 26), (panel_cx, panel_y)], "caps+t")
 # 能力层 → 采样：两者不相邻（中间是词典层），依赖写在层标题里，不画穿层线
-# 采样 → 遥测（同一批样本，另一条 tick）
-tel_x = p7[0][0][0] + p7[0][0][1] / 2
-gap_arrow(tel_x, b6, t7, "同一批样本，另开 2 秒 tick", dashed=True)
 
-d.text(PAD, b8 + 36, "实线＝主调用链；虚线＝不跟随单次按键的数据流（遥测与补传）。"
+d.text(PAD, b8 + 36, "实线＝主调用链。"
                      "活动监视器与 GIF 从状态栏菜单进入，不占键位；完整动作清单见 docs/ACTIONS.md。",
        12.5, "#718096")
 
