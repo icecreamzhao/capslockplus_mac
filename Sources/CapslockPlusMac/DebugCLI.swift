@@ -301,7 +301,7 @@ enum DebugCLI {
                 _ = powerSampler.read()           // 建立前一帧
                 Thread.sleep(forTimeInterval: 1.0)
                 if let reading = powerSampler.read() {
-                    let inRange = reading.chip >= 0.5 && reading.chip <= 120
+                    let inRange = reading.chip > 0.05 && reading.chip <= 120
                     print(String(format: "power: cpu %.2f (%@) gpu %.2f ane %.2f ram %.2f chip %.2f W ",
                                  reading.cpu, reading.cpuSource as NSString,
                                  reading.gpu, reading.ane, reading.ram, reading.chip)

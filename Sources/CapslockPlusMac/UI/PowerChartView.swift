@@ -30,7 +30,8 @@ final class PowerChartView: NSView {
 
     private func recomputeMax() {
         let peak = values.max() ?? 0
-        maxValue = max(ceil(peak), 1)
+        // 留 15% 余量再向上取整：峰顶贴着上边缘看不出高低，视觉上像被裁切
+        maxValue = max(ceil(peak * 1.15), 1)
     }
 
     private func updateToolTip() {
