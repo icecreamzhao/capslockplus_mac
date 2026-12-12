@@ -14,6 +14,8 @@ struct ProcessSample {
     /// 网络吞吐（字节/秒），来自 nettop 两次采样求差
     var down: Double = 0
     var up: Double = 0
+    /// 本区间 GPU 时间占比 0...100；nil 表示该进程没有 GPU client（显示 —）
+    var gpu: Double? = nil
 }
 
 /// 采集进程列表。
@@ -38,6 +40,10 @@ final class ProcessSampler {
 
     /// 每进程网络吞吐：nettop 累计值求差
     private let networkSampler = NetworkSampler()
+
+    /// 每进程 GPU 时间占比：IOAccelerator user client 的累计时间求差
+    private let gpuSampler = GpuUsageSampler()
+    private var gpuSampledAt: Date?
 
     /// 进程名缓存：名字几乎不变，pid 复用极少，每轮对 840 个进程重复 proc_pidpath + 建 String 是浪费。
     /// 注意：实测这条优化对常驻内存没明显影响（74MB 不变），主要是省掉每 2 秒的字符串抖动
@@ -69,6 +75,11 @@ final class ProcessSampler {
 
         let now = mach_absolute_time()
         let elapsedNs = previousAt == 0 ? 0 : Double(toNanoseconds(now &- previousAt))
+        // GPU 的累计量也要求差，但必须用真实墙钟间隔，不能拿刷新定时器的标称值
+        let sampledAt = Date()
+        let gpuElapsed = gpuSampledAt.map { sampledAt.timeIntervalSince($0) } ?? 0
+        gpuSampledAt = sampledAt
+        let gpuSnapshot = gpuSampler.sample(elapsed: gpuElapsed)
         var nextTicks: [pid_t: UInt64] = [:]
         var results: [ProcessSample] = []
         var unreadable = 0
@@ -97,7 +108,8 @@ final class ProcessSampler {
                                          memory: stats?.memory ?? 0,
                                          ports: ports(for: pid),
                                          measurable: stats != nil,
-                                         down: rate.down, up: rate.up))
+                                         down: rate.down, up: rate.up,
+                                         gpu: gpuSnapshot.percent[pid]))
         }
 
         previous = nextTicks

@@ -11,7 +11,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     private static let localDeviceID = "__local__"
     /// 各列的设计基准宽度：窗口变宽时所有列按这个权重一起放大
     private static let columnBase: [String: CGFloat] = [
-        "info": 24, "name": 186, "cpu": 62, "memory": 82,
+        "info": 24, "name": 186, "cpu": 62, "gpu": 56, "memory": 82,
         "ports": 74, "down": 58, "up": 58, "pid": 54,
     ]
     private static let clockFormatter: DateFormatter = {
@@ -110,7 +110,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
-        // 8 列定宽列最小加起来就 458pt，窗口再窄会出现横向溢出
+        // 9 列最小宽度加间距已经逼近这个尺寸，窗口再窄会出现横向溢出
         panel.minSize = NSSize(width: 620, height: 374)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
@@ -236,6 +236,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
 
         addColumn("进程", key: "name", width: 186, alignment: .left)
         addColumn("CPU", key: "cpu", width: 62, alignment: .right)
+        let gpuColumn = addColumn("GPU", key: "gpu", width: 56, alignment: .right)
+        gpuColumn.headerToolTip = "GPU 时间占比：该进程在采样间隔内占用 GPU 时间的比例，上限 100%"
         addColumn("内存", key: "memory", width: 82, alignment: .right)
         addColumn("端口", key: "ports", width: 74, alignment: .right)
         addColumn("下载", key: "down", width: 58, alignment: .right)
@@ -330,7 +332,8 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
         column.title = title
         column.width = width
-        column.minWidth = key == "name" ? 120 : 50   // 名字列别被压到看不清
+        // 名字列别被压到看不清；GPU 列至少放得下 "100%"
+        column.minWidth = key == "name" ? 120 : (key == "gpu" ? 44 : 50)
         column.maxWidth = 800                        // 只防极端拉伸，不再钉死设计宽度
         column.resizingMask = key == "name" ? .autoresizingMask : []
         column.headerCell.alignment = alignment
@@ -1127,6 +1130,17 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             }
         case "memory":
             displayRows = list.sorted { sortAscending ? $0.memory < $1.memory : $0.memory > $1.memory }
+        case "gpu":
+            // 没有 GPU client 的进程（nil）永远沉底，0% 是「有 client 但没干活」
+            displayRows = list.sorted {
+                switch ($0.gpu, $1.gpu) {
+                case (nil, nil): return false
+                case (nil, _): return false
+                case (_, nil): return true
+                case let (left?, right?):
+                    return sortAscending ? left < right : left > right
+                }
+            }
         case "ports":
             // 按端口号排，没监听端口的沉底
             displayRows = list.sorted {
@@ -1561,6 +1575,14 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             cell.stringValue = String(format: "%.1f%%", sample.cpu)
             // 超过 10% 标橙、超过 50% 标红，扫一眼就知道谁在抢 CPU
             cell.textColor = sample.cpu >= 50 ? .systemRed : (sample.cpu >= 10 ? .systemOrange : .labelColor)
+        case "gpu":
+            guard let gpu = sample.gpu else {
+                cell.stringValue = "—"
+                cell.textColor = .tertiaryLabelColor
+                cell.toolTip = "该进程没有 GPU client"
+                return cell
+            }
+            cell.stringValue = String(format: "%.0f%%", gpu)
         case "memory":
             guard sample.measurable else {
                 cell.stringValue = "—"

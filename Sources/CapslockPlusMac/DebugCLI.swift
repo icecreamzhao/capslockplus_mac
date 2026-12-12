@@ -287,7 +287,50 @@ enum DebugCLI {
             let minWidthsOK = (cols620 + cols960).allSatisfy { $0.width >= $0.minWidth - 0.01 }
             print("cols minWidth " + (minWidthsOK ? "✓" : "✗"))
             print("horizontal scroller " + (metrics.horizontalScroller ? "✓" : "✗"))
+            let expectedColumnKeys = ["info", "name", "cpu", "gpu", "memory", "ports", "down", "up", "pid"]
+            let columnKeys = cols620.map(\.key)
+            let gpuColumn = cols620.first { $0.key == "gpu" }
+            let gpuColumnOK = columnKeys == expectedColumnKeys
+                && cols960.map(\.key) == expectedColumnKeys
+                && (metrics.base["gpu"] ?? 0) == 56
+                && (gpuColumn?.minWidth ?? 0) == 44
+            print("columns gpu " + (gpuColumnOK ? "✓" : "✗"))
             let columnsOK = fillOK && grew && allStretched && minWidthsOK && metrics.horizontalScroller
+                && gpuColumnOK
+
+            // 每进程 GPU：第一次建立基线，隔 3 秒再取一次增量
+            let gpuSampler = GpuUsageSampler()
+            let gpuStart = Date()
+            let gpuFirst = gpuSampler.sample(elapsed: 0.001)
+            Thread.sleep(forTimeInterval: 3.0)
+            let gpuElapsed = Date().timeIntervalSince(gpuStart)
+            let gpuSecond = gpuSampler.sample(elapsed: gpuElapsed)
+
+            func gpuName(_ pid: Int32) -> String {
+                if let sample = SystemMonitor.shared.processes.first(where: { $0.pid == pid }) {
+                    return sample.name
+                }
+                if let path = ProcessInspector.executablePath(pid) {
+                    return URL(fileURLWithPath: path).lastPathComponent
+                }
+                return "pid \(pid)"
+            }
+            let gpuTop = gpuSecond.percent.sorted { $0.value > $1.value }.prefix(3).map { pid, value in
+                String(format: "%@/%d %.1f%%", gpuName(pid) as NSString, pid, value)
+            }
+            print("gpu top: " + gpuTop.joined(separator: " | "))
+            print("gpu clients: \(gpuSecond.clientCount) available=\(gpuSecond.available)")
+
+            let gpuAvailableOK = gpuFirst.available && gpuSecond.available
+            let gpuPositive = gpuSecond.percent.values.contains { $0 > 0 }
+            let gpuCappedOK = gpuSecond.percent.values.allSatisfy { $0 <= 100 }
+            let gpuTotalOK = gpuSecond.totalNs > 0
+            let gpuOK = gpuAvailableOK && gpuPositive && gpuCappedOK && gpuTotalOK
+            print("gpu sample " + (gpuOK ? "✓" : "✗")
+                  + " available=\(gpuAvailableOK ? 1 : 0)"
+                  + " positive=\(gpuPositive ? 1 : 0)"
+                  + " capped=\(gpuCappedOK ? 1 : 0)"
+                  + " total=\(gpuTotalOK ? 1 : 0)")
 
             let selfPID = getpid()
             let selfChain = ProcessChain.ancestors(of: selfPID)
@@ -394,7 +437,7 @@ enum DebugCLI {
             controller.hide()
             print("after hide=\(controller.debugFrame)")
             return chainOK && localChainOK && lookedUpOnce && lookupsStable && cleared && directOK
-                && powerOK && columnsOK ? 0 : 1
+                && powerOK && columnsOK && gpuOK ? 0 : 1
         }
 
         if let index = CommandLine.arguments.firstIndex(of: "--device-menu-selftest") {
