@@ -319,7 +319,8 @@ enum DebugCLI {
                 String(format: "%@/%d %.1f%%", gpuName(pid) as NSString, pid, value)
             }
             print("gpu top: " + gpuTop.joined(separator: " | "))
-            print("gpu clients: \(gpuSecond.clientCount) available=\(gpuSecond.available)")
+            print("gpu clients: \(gpuSecond.clientCount) available=\(gpuSecond.available)"
+                  + String(format: " elapsed=%.3fs totalNs=%llu", gpuElapsed, gpuSecond.totalNs))
 
             let gpuAvailableOK = gpuFirst.available && gpuSecond.available
             let gpuPositive = gpuSecond.percent.values.contains { $0 > 0 }
