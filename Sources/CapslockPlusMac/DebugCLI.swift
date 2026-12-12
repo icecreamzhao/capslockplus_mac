@@ -325,6 +325,10 @@ enum DebugCLI {
                 chart.draw(chart.bounds)
                 NSGraphicsContext.restoreGraphicsState()
                 chartRendered = rep.representation(using: .png, properties: [:]) != nil
+                // 取证用：把折线单独存一张，SSH 会话里截不了窗口，只能看这个
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: "/tmp/capslock-power-chart.png"))
+                }
             }
             let chartOK = chart.maxValue > 0 && !chart.frame.isEmpty && chartRendered
             print(String(format: "power chart: max=%.1f ", chart.maxValue)
