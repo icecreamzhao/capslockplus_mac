@@ -9,6 +9,11 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
     static let shared = SystemWindowController()
 
     private static let localDeviceID = "__local__"
+    /// 各列的设计基准宽度：窗口变宽时所有列按这个权重一起放大
+    private static let columnBase: [String: CGFloat] = [
+        "info": 24, "name": 186, "cpu": 62, "memory": 82,
+        "ports": 74, "down": 58, "up": 58, "pid": 54,
+    ]
     private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
@@ -214,7 +219,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         table.allowsMultipleSelection = false
         // 列宽自己算：内置的几种 autoresizing 风格在"缩到最小时"会留下右侧空白
         // （各列都被压到 minWidth 后多出来的宽度没人接），所以干脆关掉，
-        // 由 windowDidResize 把剩余宽度全给"进程"列。
+        // 由 windowDidResize 按基准宽度等比分配。
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.dataSource = self
         table.delegate = self
@@ -229,8 +234,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         infoColumn.resizingMask = []
         table.addTableColumn(infoColumn)
 
-        let nameColumn = addColumn("进程", key: "name", width: 186, alignment: .left, flex: true)
-        nameColumn.resizingMask = .autoresizingMask        // 窗口拉宽时只有它能变
+        addColumn("进程", key: "name", width: 186, alignment: .left)
         addColumn("CPU", key: "cpu", width: 62, alignment: .right)
         addColumn("内存", key: "memory", width: 82, alignment: .right)
         addColumn("端口", key: "ports", width: 74, alignment: .right)
@@ -241,6 +245,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         scrollView = NSScrollView(frame: NSRect(x: padding, y: 58, width: width, height: height - 254))
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.autoresizingMask = [.width, .height]      // 表格区吸收剩下的空间
@@ -268,30 +273,66 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         content.addSubview(footerLabel)
 
         rebuildDeviceMenu(cachedDevices)
+        layoutColumns()
     }
 
-    /// 把表格剩余宽度都给"进程"列（ⓘ 与其余列定宽）
-    private func layoutNameColumn() {
-        guard let nameColumn = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else { return }
-        let fixed = table.tableColumns
-            .filter { $0.identifier.rawValue != "name" }
-            .reduce(CGFloat(0)) { $0 + max($1.width, $1.minWidth) }
-        let spacing = CGFloat(max(table.numberOfColumns - 1, 0)) * table.intercellSpacing.width
-        nameColumn.width = max(scrollView.contentSize.width - fixed - spacing, nameColumn.minWidth)
+    /// 按设计基准宽度等比例分配；只要还有余量，所有非 info 列都一起变宽/变窄。
+    private func layoutColumns(available override: CGFloat? = nil) {
+        let available = override ?? scrollView.contentSize.width
+        let columns = table.tableColumns
+        guard !columns.isEmpty, available > 1 else { return }
+        let spacing = CGFloat(max(columns.count - 1, 0)) * table.intercellSpacing.width
+
+        // ⓘ 列固定 24，不参与比例分配
+        let infoWidth: CGFloat = 24
+        let flexible = columns.filter { $0.identifier.rawValue != "info" }
+        let baseTotal = flexible.reduce(CGFloat(0)) { $0 + (Self.columnBase[$1.identifier.rawValue] ?? 60) }
+        let usable = available - spacing - infoWidth
+
+        // 先按基准宽等比例缩放；缩放后仍小于 minWidth 的，钉在 minWidth，
+        // 差额再从有裕量的列里按 base 权重扣回来（最多迭代 3 轮，够用）
+        var scale = usable / baseTotal
+        for _ in 0..<3 {
+            var deficit: CGFloat = 0
+            var headroomBase: CGFloat = 0
+            for column in flexible {
+                let base = Self.columnBase[column.identifier.rawValue] ?? 60
+                let wanted = base * scale
+                if wanted < column.minWidth {
+                    deficit += column.minWidth - wanted
+                } else {
+                    headroomBase += base
+                }
+            }
+            guard deficit > 0, headroomBase > 0 else { break }
+            let excess = flexible.reduce(CGFloat(0)) { sum, column in
+                let base = Self.columnBase[column.identifier.rawValue] ?? 60
+                return sum + max(base * scale, column.minWidth)
+            } - usable
+            guard excess > 0 else { break }
+            let shrink = excess / headroomBase
+            scale -= shrink
+        }
+
+        for column in flexible {
+            let base = Self.columnBase[column.identifier.rawValue] ?? 60
+            column.width = max(column.minWidth, base * scale)
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
-        layoutNameColumn()
+        layoutColumns()
     }
 
     @discardableResult
-    private func addColumn(_ title: String, key: String, width: CGFloat, alignment: NSTextAlignment,
-                           flex: Bool = false) -> NSTableColumn {
+    private func addColumn(_ title: String, key: String, width: CGFloat,
+                           alignment: NSTextAlignment) -> NSTableColumn {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
         column.title = title
         column.width = width
         column.minWidth = key == "name" ? 120 : 50   // 名字列别被压到看不清
-        if !flex { column.maxWidth = width }         // 定宽列不给伸缩空间
+        column.maxWidth = 800                        // 只防极端拉伸，不再钉死设计宽度
+        column.resizingMask = key == "name" ? .autoresizingMask : []
         column.headerCell.alignment = alignment
         column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: key == "name")
         table.addTableColumn(column)
@@ -343,7 +384,7 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
         }
 
         panel.makeKeyAndOrderFront(nil)
-        layoutNameColumn()
+        layoutColumns()
         updatePowerVisibility()
 
         // 窗口一出现就拉一次设备列表：否则下拉框里只有"记住的那台 · 连接中"这个占位项，
@@ -1174,6 +1215,22 @@ final class SystemWindowController: NSObject, NSWindowDelegate, NSTableViewDataS
             + " tableFrameW=\(Int(table.frame.width)) contentW=\(Int(scrollView.contentSize.width))"
             + " spacing=\(table.intercellSpacing.width) sumW=\(Int(table.tableColumns.reduce(0) { $0 + $1.width }))"
             + " sort=\(sortKey)\(sortAscending ? "asc" : "desc")"
+    }
+
+    /// 自检用：按指定可用宽度重排各列，返回 (key, width, minWidth)
+    func debugLayoutColumns(availableWidth: CGFloat)
+        -> [(key: String, width: CGFloat, minWidth: CGFloat)] {
+        layoutColumns(available: availableWidth)
+        return table.tableColumns.map {
+            (key: $0.identifier.rawValue, width: $0.width, minWidth: $0.minWidth)
+        }
+    }
+
+    /// 自检用：列间距、设计基准宽、是否启用了横向滚动
+    var debugColumnMetrics: (spacing: CGFloat, base: [String: CGFloat], horizontalScroller: Bool) {
+        (spacing: table.intercellSpacing.width,
+         base: Self.columnBase,
+         horizontalScroller: scrollView.hasHorizontalScroller)
     }
 
     /// 自检用：重建设备菜单并返回当前模式、选中标题和行数。

@@ -241,6 +241,52 @@ enum DebugCLI {
             controller.debugResize(to: NSSize(width: 420, height: 360))
             print("after shrink=\(controller.debugFrame)")
 
+            // 列宽按基准宽等比分配：620 -> 960 时每一列都必须变宽，且总宽填满可用宽度
+            let metrics = controller.debugColumnMetrics
+            let cols620 = controller.debugLayoutColumns(availableWidth: 620)
+            let cols960 = controller.debugLayoutColumns(availableWidth: 960)
+            func columnSlack(_ columns: [(key: String, width: CGFloat, minWidth: CGFloat)],
+                             available: CGFloat) -> CGFloat {
+                let sum = columns.reduce(CGFloat(0)) { $0 + $1.width }
+                return available - (sum + metrics.spacing)
+            }
+            func columnLine(_ columns: [(key: String, width: CGFloat, minWidth: CGFloat)],
+                            available: CGFloat) -> String {
+                let sum = columns.reduce(CGFloat(0)) { $0 + $1.width }
+                let slack = columnSlack(columns, available: available)
+                let fields = columns.map { "\($0.key):\(Int($0.width.rounded()))" }
+                    .joined(separator: " ")
+                return "cols @\(Int(available))  \(fields)"
+                    + "  sumW=\(Int((sum + metrics.spacing).rounded()))"
+                    + " slack=\(String(format: "%.1f", slack))"
+            }
+            let slack620 = columnSlack(cols620, available: 620)
+            let slack960 = columnSlack(cols960, available: 960)
+            let fill620OK = abs(slack620) <= 1.5
+            let fill960OK = abs(slack960) <= 1.5
+            let fillOK = fill620OK && fill960OK
+            print(columnLine(cols620, available: 620) + (fill620OK ? " ✓" : " ✗"))
+            print(columnLine(cols960, available: 960) + (fill960OK ? " ✓" : " ✗"))
+
+            let widths620 = Dictionary(uniqueKeysWithValues: cols620.map { ($0.key, $0.width) })
+            let widths960 = Dictionary(uniqueKeysWithValues: cols960.map { ($0.key, $0.width) })
+            let nonInfoKeys = cols620.map(\.key).filter { $0 != "info" }
+            let grew = nonInfoKeys.allSatisfy {
+                (widths960[$0] ?? 0) > (widths620[$0] ?? .greatestFiniteMagnitude)
+            }
+            // 任何一列仍等于设计基准宽，说明它没参与缩放
+            let allStretched = nonInfoKeys.allSatisfy { key in
+                let base = metrics.base[key] ?? 60
+                return abs((widths620[key] ?? base) - base) > 0.01
+                    && abs((widths960[key] ?? base) - base) > 0.01
+            }
+            print("cols grow equally " + (grew && allStretched ? "✓" : "✗"))
+
+            let minWidthsOK = (cols620 + cols960).allSatisfy { $0.width >= $0.minWidth - 0.01 }
+            print("cols minWidth " + (minWidthsOK ? "✓" : "✗"))
+            print("horizontal scroller " + (metrics.horizontalScroller ? "✓" : "✗"))
+            let columnsOK = fillOK && grew && allStretched && minWidthsOK && metrics.horizontalScroller
+
             let selfPID = getpid()
             let selfChain = ProcessChain.ancestors(of: selfPID)
             let chainOK = !selfChain.isEmpty
@@ -346,7 +392,7 @@ enum DebugCLI {
             controller.hide()
             print("after hide=\(controller.debugFrame)")
             return chainOK && localChainOK && lookedUpOnce && lookupsStable && cleared && directOK
-                && powerOK ? 0 : 1
+                && powerOK && columnsOK ? 0 : 1
         }
 
         if let index = CommandLine.arguments.firstIndex(of: "--device-menu-selftest") {
